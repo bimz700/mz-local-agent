@@ -8,7 +8,6 @@
   "scripts": {
     "start": "electron .",
     "test": "node tests/run.js",
-    "dist:linux": "electron-builder --linux AppImage tar.gz",
     "dist:win": "electron-builder --win nsis portable"
   },
   "devDependencies": {
@@ -32,14 +31,6 @@
         "to": "llama"
       }
     ],
-    "linux": {
-      "target": [
-        "AppImage",
-        "tar.gz"
-      ],
-      "category": "Utility",
-      "icon": "build/icon.png"
-    },
     "win": {
       "target": [
         "nsis",
