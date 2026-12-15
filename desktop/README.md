@@ -14,7 +14,13 @@ format backup yang kompatibel dua arah HP ↔ PC.
 ## Fitur
 
 - Multi-percakapan tersimpan lokal, pencarian, sidebar percakapan.
-- Cloud preset per kategori sesuai kemampuan (nama bebas diganti): Chat
+- Menu Provider ringkas konsisten Android: tombol **Tambah provider**
+  membuka preset berkelompok per kategori (Chat, TTS, Video, Gambar,
+  Vision; ikon + nama ringkas), memilih preset mengisi nama + Base URL +
+  kategori otomatis — user tinggal API key + model. Daftar provider aktif
+  ringkas dengan chip kategori (Chat/TTS/Video/Gambar/Edit gambar/Vision)
+  dan tombol Sample sesuai kategori provider itu. Cloud preset per
+  kategori sesuai kemampuan (nama bebas diganti): Chat
   OpenRouter/OpenAI/Groq/DeepSeek/Together/Ollama/LM Studio/Custom + Claude +
   Gemini; Text to Speech ElevenLabs/OpenAI/Gemini/Hugging Face; Text to Video
   Gemini (Omni; Veo bila API tersedia untuk key pengguna)/fal.ai/Hugging
@@ -28,10 +34,10 @@ format backup yang kompatibel dua arah HP ↔ PC.
   Free tanpa kredit inference bulanan, Pollinations video berbayar) — tidak
   ada yang gratis tanpa batas; catatan batas tampil di menu Provider.
 - Local server PC: Ollama / LM Studio lewat URL OpenAI-compatible.
-- Local offline: katalog Chat 14 model GGUF (termasuk grup Uncensored) +
-  katalog per kategori 10 model (Semua dalam Satu/Text to Speech/Text to
-  Video/Text to Image/Image to Image/Image to Text masing-masing 10, Video
-  to Text 13 termasuk Whisper; URL+ukuran terverifikasi HEAD, paket satu
+- Local offline: katalog tepat 10 model per kategori (Chat, Semua dalam
+  Satu, Text to Speech, Text to Video, Text to Image, Image to Image,
+  Image to Text, Video to Text) dibagi tingkat Ringan/Seimbang/Berat/
+  Eksperimental/Uncensored; URL+ukuran terverifikasi HEAD, paket satu
   Download, nama manusiawi, sample/play, status mesin jujur), download 4 koneksi paralel dengan Pause/Lanjut/Batal +
   kecepatan, chat streaming "Agent mengetik… X dtk", tombol Stop.
   Mesin: `llama-server` (llama.cpp) dibundel sebagai sidecar, CPU multi-core.
@@ -49,7 +55,12 @@ format backup yang kompatibel dua arah HP ↔ PC.
   kategori dan dipakai saat chat/generate kategori itu. Local yang mesinnya
   belum terpasang (gambar/video/TTS katalog) diberi badge dan error jujur,
   tidak diam-diam pindah Cloud; Text to Speech Cloud memakai provider
-  pilihan (ElevenLabs/OpenAI/Gemini/Hugging Face), Local-nya suara Windows.
+  pilihan (ElevenLabs/OpenAI/Gemini/Hugging Face), Local-nya suara perangkat
+  Windows/SAPI yang berfungsi (daftarnya ringkas terlipat, dibuka manual).
+  Model suara unduhan Piper/Kokoro mesinnya belum terpasang di v1.8.5, jadi
+  bukan pilihan utama: tidak tampil di pemilih Local, katalognya terlipat di
+  bawah suara perangkat dengan banner peringatan, dan download-nya wajib
+  konfirmasi "belum bisa dipakai" dulu.
   Tombol Sample per provider/model Cloud meng-generate persis
   "hai aku ai agent mu siap melayani" sesuai kategori setelah konfirmasi
   biaya/kuota; Play di kartu model TTS yang sudah lengkap meng-generate
@@ -177,3 +188,30 @@ Lisensi MIT — lihat `LICENSE`.
   (suara Windows, kartu model Local yang mesinnya jalan, dan Cloud)
   mengucapkan kalimat persis yang sama secara langsung, bukan file statis;
   model Local yang mesinnya belum terpasang tombolnya jujur nonaktif.
+
+## v1.8.5
+
+- Katalog Local tepat 10 model di tiap kategori (Chat, Semua dalam Satu,
+  Text to Speech, Text to Video, Text to Image, Image to Image, Image to
+  Text, Video to Text), dibagi tingkat Ringan/Seimbang/Berat/Eksperimental/
+  Uncensored dengan chip filter satu baris + label tingkat di kartu (bukan
+  lipatan bersarang). Tingkat = beban relatif di kategorinya, ukuran + RAM
+  tetap tampil di kartu; Uncensored hanya varian yang memang bebas (Chat
+  abliterated/Dolphin, gambar Pony) — kategori lain tidak dipaksa label itu.
+  Model Chat lama yang keluar katalog tetap muncul sebagai Impor bila
+  filenya sudah terdownload.
+- Text to Speech Local yang berfungsi adalah suara perangkat Windows/SAPI
+  (ringkas terlipat: suara aktif + Sample, daftar lengkap dibuka manual).
+  Katalog 10 model suara unduhan Piper/Kokoro tetap ada bertingkat, tetapi
+  diturunkan jadi sub-bagian terlipat berlabel "belum bisa dipakai" karena
+  mesinnya (ONNX + fonemizer; Piper ter-maintain/eSpeak NG GPL, tidak
+  kompatibel dibundel ke aplikasi MIT ini) belum terpasang — tidak tampil
+  sebagai pilihan di pemilih Local, Play sample-nya nonaktif dengan
+  peringatan terlihat di kartu, dan download model mesin-mati mana pun
+  wajib konfirmasi peringatan sebelum file turun.
+- Sample tiap kategori beda sesuai kemampuannya, Local dan Cloud: kalimat
+  "hai aku ai agent mu siap melayani" hanya sample Text to Speech; Chat
+  contoh tanya-jawab, Text to Image prompt gambar, Image to Image contoh
+  edit gaya/warna, Text to Video prompt adegan, Image to Text contoh
+  penjelasan gambar, Video to Text contoh isi/transkrip, Semua dalam Satu
+  contoh multimodal.
