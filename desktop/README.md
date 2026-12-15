@@ -1,4 +1,4 @@
-# Mz Local Agent — Desktop (Windows / Linux)
+# Mz Local Agent — Desktop (Windows)
 
 Aplikasi chat AI desktop: cloud provider, local server PC, dan local offline
 GGUF via llama.cpp. Versi desktop dari Mz Local Agent Android v1.6, dengan
@@ -35,9 +35,9 @@ format backup yang kompatibel dua arah HP ↔ PC.
 
 ## Download
 
-Installer Windows/Linux dilampirkan di
-[Release v1.6](https://github.com/bimz700/mz-local-agent/releases/tag/v1.6)
-yang sama dengan APK Android.
+Installer Windows dilampirkan di
+[GitHub Releases](https://github.com/bimz700/mz-local-agent/releases)
+berdampingan dengan APK Android. Platform final: Android dan Windows.
 
 ## Build dari source
 
@@ -49,17 +49,18 @@ cmake -S ../llama.cpp -B ../llama-build -DCMAKE_BUILD_TYPE=Release \
   -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
   -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
 cmake --build ../llama-build --config Release --target llama-server -j 4
-mkdir -p resources/llama/linux-x64   # win-x64 di Windows
-cp ../llama-build/bin/llama-server* ../llama-build/bin/*.so resources/llama/linux-x64/
+mkdir resources\llama\win-x64
+copy ..\llama-build\bin\Release\llama-server.exe resources\llama\win-x64\
+copy ..\llama-build\bin\Release\*.dll resources\llama\win-x64\
 npm install
 npm test
 npm start          # jalankan dev
-npm run dist:linux # AppImage + tar.gz (dist:win di Windows)
+npm run dist:win   # installer NSIS wizard + portable Windows
 ```
 
-CI: `.github/workflows/desktop.yml` membangun installer
-Windows/Linux dan (saat dijalankan manual) melampirkannya ke
-Release v1.6 yang sudah ada.
+CI: `.github/workflows/desktop.yml` membangun installer Windows
+(+ `MzLocalAgent-Uninstaller.exe`) dan, saat dijalankan manual,
+melampirkannya ke Release sesuai input tag.
 
 ## Credit
 
@@ -122,5 +123,5 @@ Lisensi MIT — lihat `LICENSE`.
   shortcut, dan entri registry, lalu menanyakan apakah data di
   `%APPDATA%\mz-local-agent` ikut dihapus (default: tidak).
 - Scrollbar tipis gelap elegan di chat, sidebar, dan semua panel.
-- Desktop hanya Windows dan Linux mulai sekarang.
+- Platform final hanya Android dan Windows; desktop Linux/macOS tidak lagi disediakan.
 
