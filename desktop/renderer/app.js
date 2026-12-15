@@ -6,7 +6,13 @@ let S = null, lang = 'id', activeId = '', generating = false, attach = null, dlS
 let speakingIdx = -1, composerMode = 'chat', generatingKind = 'chat';
 const mediaPreview = {}; // file galeri -> dataUrl pratinjau sesi ini (tidak disimpan ke percakapan)
 let panelKind = ''; // panel terbuka (untuk ikon aktif di rel sidebar)
-let openCats = new Set(), openTiers = new Set(), modelQuery = ''; // lipatan Kelola Model
+let openCats = new Set(), modelQuery = ''; // lipatan kategori Kelola Model (tanpa subkategori bersarang)
+// Kelola Model SELALU mulai semua kategori terlipat saat pertama dibuka,
+// dari jalur mana pun (sidebar / composer / pemilih Cloud+Local): tidak ada
+// kategori yang sudah terbuka. Render ulang di dalam panel (Pakai, Download,
+// Pause, pilih Cloud/Local) tidak memanggil ini, jadi lipatan pilihan user
+// selama panel terbuka tetap dipertahankan.
+function resetModelFolds() { openCats = new Set(); modelQuery = ''; }
 let provEditId = '', provDraft = {}, provExtra = { media: false, more: false }; // menu Provider
 let fitNotice = null; const fitDismissed = new Set(); // pemberitahuan ganti model per kategori
 const T = {
@@ -60,6 +66,55 @@ function ttsPickVoice() {
     || vs.find(v => v.lang && v.lang.toLowerCase().startsWith(lang === 'id' ? 'id' : 'en'))
     || vs.find(v => v.default) || vs[0];
 }
+// Nama suara manusiawi: "Indonesia — Suara 1" / "English — Lessac".
+// Nama teknis asli Windows hanya tampil kecil di bawahnya.
+const VOICE_LANG_NAMES = { id:'Indonesia', en:'English', ms:'Bahasa Melayu', jv:'Basa Jawa', su:'Basa Sunda',
+  ar:'العربية', zh:'中文', ja:'日本語', ko:'한국어', es:'Español', fr:'Français', de:'Deutsch',
+  pt:'Português', nl:'Nederlands', it:'Italiano', ru:'Русский', hi:'हिन्दी', th:'ไทย', vi:'Tiếng Việt', fil:'Filipino' };
+const voiceLangBase = v => String(v?.lang || '').toLowerCase().split(/[-_]/)[0];
+function voiceShortName(v) {
+  let n = String(v?.name || '')
+    .replace(/\b(Microsoft|Google|Apple)\b/gi, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .split(/\s[-–—]\s/)[0]
+    .replace(/\b(Desktop|Neural|Online|Natural|Multilingual|Voice|TTS)\b/gi, ' ')
+    .replace(/\s+/g, ' ').trim();
+  // Nama teknis panjang/kode bukan nama manusiawi -> pakai penomoran.
+  if (!n || n.length > 24 || /\d/.test(n) || n.split(' ').length > 2) return '';
+  return n;
+}
+function voiceDisplayList() {
+  const vs = ttsVoices();
+  const counters = {}, seen = new Set();
+  return vs.map(v => {
+    const base = voiceLangBase(v);
+    const langName = VOICE_LANG_NAMES[base] || (v.lang || (lang === 'id' ? 'Suara Windows' : 'Windows voice'));
+    let short = voiceShortName(v);
+    const key = langName + '|' + short.toLowerCase();
+    if (!short || seen.has(key)) {
+      counters[base] = (counters[base] || 0) + 1;
+      short = (lang === 'id' ? 'Suara ' : 'Voice ') + counters[base];
+    }
+    seen.add(key);
+    return { voice: v, human: langName + ' — ' + short,
+      tech: String(v.name || '') + (v.lang ? ' · ' + v.lang : '') };
+  });
+}
+const humanVoiceName = v => (voiceDisplayList().find(x => x.voice === v
+  || x.voice.voiceURI === v?.voiceURI) || {}).human
+  || (lang === 'id' ? 'Suara Windows' : 'Windows voice');
+// Kalimat sample persis permintaan user: tombol Sample cloud per
+// provider/model dan Play sample TTS (Windows/model local/cloud) selalu
+// meng-generate/mengucapkan kalimat ini apa adanya, bukan file statis.
+const SAMPLE_PHRASE = 'hai aku ai agent mu siap melayani';
+let sampleConfirmed = false; // konfirmasi biaya/kuota sample sudah dijawab
+const voiceSampleText = () => SAMPLE_PHRASE;
+function speakVoiceSample(v) {
+  if (!v) return;
+  $('status').textContent = (lang === 'id' ? 'Sample: ' : 'Sample: ') + humanVoiceName(v)
+    + ' — “' + voiceSampleText(v) + '”';
+  speakText(voiceSampleText(v), -3, v);
+}
 function refreshSpeakBtns() {
   document.querySelectorAll('[data-speak]').forEach(b => {
     const on = +b.dataset.speak === speakingIdx;
@@ -68,7 +123,7 @@ function refreshSpeakBtns() {
   });
 }
 function stopSpeak() { if (ttsAvailable()) window.speechSynthesis.cancel(); speakingIdx = -1; refreshSpeakBtns(); }
-function speakText(text, idx = -2) {
+function speakText(text, idx = -2, voiceOverride = null) {
   if (!ttsAvailable()) { $('status').textContent = lang === 'id' ? 'Text to Speech tidak tersedia di perangkat ini.' : 'Text to Speech is not available on this device.'; return; }
   if (speakingIdx === idx && idx >= 0) { stopSpeak(); return; }
   window.speechSynthesis.cancel();
@@ -76,7 +131,7 @@ function speakText(text, idx = -2) {
   if (!clean) return;
   // Potong per kalimat supaya ucapan panjang tidak terpotong mesin TTS Chromium.
   const chunks = clean.match(/[^.!?\n]{1,220}[.!?]?/g) || [clean.slice(0, 220)];
-  const voice = ttsPickVoice();
+  const voice = voiceOverride || ttsPickVoice();
   const rate = Math.min(2, Math.max(0.5, parseFloat(S?.settings.strings.tts_rate) || 1));
   speakingIdx = idx; refreshSpeakBtns();
   chunks.forEach((chunk, i) => {
@@ -103,7 +158,7 @@ const COMPOSER_MODES = [
     desc:{id:'Kirim teks untuk didengarkan',en:'Send text to hear it spoken'},
     ph:{id:'Tulis teks yang mau didengarkan…',en:'Write the text to hear spoken…'} },
   { key:'t2v', name:'Text to Video', short:{id:'Video',en:'Video'}, icon:svgIcon('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/><path d="M10.8 9.8v4.4L14.6 12z"/>'),
-    desc:{id:'Buat video dari prompt lewat fal.ai',en:'Create a video from a prompt via fal.ai'},
+    desc:{id:'Buat video dari prompt lewat provider Cloud pilihanmu',en:'Create a video from a prompt via your chosen Cloud provider'},
     ph:{id:'Jelaskan video yang mau dibuat…',en:'Describe the video to create…'} },
   { key:'t2i', name:'Text to Image', short:{id:'Gambar',en:'Image'}, icon:svgIcon('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4.5 17.5l4.5-4.5 3 3 2.5-2.5 5 4"/><path d="M17.5 7.3v2.4M16.3 8.5h2.4"/>'),
     desc:{id:'Buat gambar dari prompt',en:'Create an image from a prompt'},
@@ -131,7 +186,7 @@ function modeSummary() {
   if (composerMode === 'tts') {
     if (catSource('tts') === 'cloud') return catChoiceLabel('tts');
     const v = ttsPickVoice();
-    return `Local · ${catLocalFile('tts') ? localOptName('tts') : (v ? v.name : (idn ? 'Suara Windows' : 'Windows voice'))} · ${S.settings.strings.tts_rate || '1'}x`;
+    return `Local · ${catLocalFile('tts') ? localOptName('tts') : (v ? humanVoiceName(v) : (idn ? 'Suara Windows' : 'Windows voice'))} · ${S.settings.strings.tts_rate || '1'}x`;
   }
   if (composerMode === 'i2t' || composerMode === 'v2t') return catChoiceLabel(composerMode);
   return '';
@@ -169,7 +224,12 @@ function setComposerMode(key, openFlow = true) {
   $('catBtn').setAttribute('aria-expanded', 'false');
   // Model aktif tidak cocok dengan kategori ini? Ganti/tawarkan yang cocok
   // secara terlihat (chip + bar di atas composer), jangan error diam-diam.
-  if (S) ensureCatFit(composerMode);
+  if (S) {
+    ensureCatFit(composerMode);
+    if (pendingFitNotices[composerMode] && !fitNotice) {
+      fitNotice = pendingFitNotices[composerMode]; delete pendingFitNotices[composerMode];
+    }
+  }
   renderComposerMode();
   if (openFlow && (composerMode === 'i2i' || composerMode === 'i2t') && attach?.kind !== 'photo') { pickPhotoAttach(); return; }
   if (openFlow && composerMode === 'v2t' && attach?.kind !== 'video') { pickVideoAttach(); return; }
@@ -276,30 +336,73 @@ function catSource(cat) {
   if (cat === 't2i' || cat === 'i2i' || cat === 't2v') return 'cloud';
   return S.settings.ints.mode === 1 ? 'local' : 'cloud';
 }
-const catalogEntry = file => [...(S.catalog || []), ...(S.extraCatalog || [])].find(m => m.file === file);
-const isCompanion = d => { const e = catalogEntry(d.file);
-  return !!(d.mmprojOnly || (e && (e.mmprojOnly || e.badge === 'Wajib pasangan'))); };
+const catalogEntry = file => [...(S.catalog || []), ...(S.extraCatalog || [])]
+  .find(m => m.file === file || entryFiles(m).some(f => f.file === file));
+// File-file satu paket; entri lama (mmproj terpisah) tetap dikenali.
+function entryFiles(m) {
+  if (!m) return [];
+  if (Array.isArray(m.files) && m.files.length) return m.files;
+  const files = [{ role: 'model', file: m.file, url: m.url, size: m.size }];
+  if (m.mmproj) {
+    const comp = (S?.extraCatalog || []).find(x => x.file === m.mmproj);
+    files.push({ role: 'mmproj', file: m.mmproj, url: comp?.url || '', size: comp?.size || 0 });
+  }
+  return files;
+}
+const entrySize = m => entryFiles(m).reduce((a, f) => a + (f.size || 0), 0);
+// Mesin offline-nya benar-benar bisa jalan? Chat + vision/omni (llama-server
+// --mmproj) jalan; Piper/Kokoro/Whisper/SD/Wan belum -> tidak boleh dipilih.
+function entryEngineReady(m) {
+  if (!m) return false;
+  if (typeof m.engineReady === 'boolean') return m.engineReady;
+  return ['chat', 'i2t', 'omni'].includes(m.category || 'chat');
+}
+// Lengkap hanya bila SEMUA file paket ada dengan ukuran katalog.
+function packageState(m) {
+  const files = entryFiles(m).map(f => {
+    const d = (S.downloaded || []).find(x => x.file === f.file);
+    return { ...f, present: !!d, ok: !!d && (!f.size || d.size === f.size) };
+  });
+  const okCount = files.filter(f => f.ok).length;
+  return { files, okCount, fileCount: files.length,
+    complete: files.length > 0 && okCount === files.length,
+    anyPresent: files.some(f => f.present) };
+}
+const isCompanion = d => {
+  if (d.companion || d.mmprojOnly) return true;
+  const e = catalogEntry(d.file);
+  return !!(e && (e.mmprojOnly || e.badge === 'Wajib pasangan'
+    || entryFiles(e).some(f => f.file === d.file && f.role !== 'model')));
+};
 // Model offline terdownload yang relevan untuk kategori itu.
 function localOptions(cat) {
   const idn = lang === 'id';
   const dl = (S.downloaded || []).filter(d => !isCompanion(d));
-  const opt = (d, badge, disabled) => ({ value: d.file, name: d.name.replace(/ Q4_K_M| TQ2_0/g, ''),
-    sub: fmtSize(d.size), badge: badge || '', disabled: !!disabled, fit: disabled ? 'no' : 'yes' });
-  const engineBadge = idn ? 'mesin belum ada' : 'engine not bundled';
-  if (cat === 'tts') return [{ value: '', name: idn ? 'Suara Windows' : 'Windows voice', sub: idn ? 'bawaan, offline' : 'built-in, offline', fit: 'yes' },
-    ...dl.filter(d => d.category === 'tts').map(d => opt(d, engineBadge))];
-  if (cat === 'chat') return dl.filter(d => !d.category || ['chat', 'i2t', 'omni'].includes(d.category)).map(d => opt(d));
+  // Opsi dari file terdownload + status paket/mesin katalognya.
+  const opt = d => {
+    const e = catalogEntry(d.file);
+    const ready = e ? entryEngineReady(e) : true; // impor GGUF: chat jalan
+    const complete = e ? packageState(e).complete : true;
+    const disabled = !ready || !complete;
+    return { value: d.file, name: (e?.name || d.name).replace(/ Q4_K_M| TQ2_0/g, ''),
+      sub: fmtSize(e ? entrySize(e) : d.size),
+      badge: !ready ? (idn ? 'mesin belum ada — tidak bisa dipilih' : 'engine not bundled — cannot select')
+        : !complete ? (idn ? 'paket belum lengkap' : 'package incomplete') : '',
+      disabled, engineDead: !ready, incomplete: ready && !complete,
+      fit: disabled ? 'no' : 'yes' };
+  };
+  if (cat === 'tts') return [{ value: '', name: idn ? 'Suara Windows' : 'Windows voice',
+      sub: idn ? 'bawaan, offline, jalan sekarang' : 'built-in, offline, works now', fit: 'yes' },
+    ...dl.filter(d => d.category === 'tts').map(opt)];
+  if (cat === 'chat') return dl.filter(d => !d.category || ['chat', 'i2t', 'omni'].includes(d.category)).map(opt);
   if (cat === 'i2t' || cat === 'v2t') {
-    const vision = dl.filter(d => { const e = catalogEntry(d.file); return e && e.mmproj; })
-      .map(d => { const e = catalogEntry(d.file);
-        const ready = S.downloaded.some(x => x.file === e.mmproj);
-        return opt(d, ready ? '' : (idn ? 'mmproj belum ada' : 'mmproj missing'), !ready); });
-    const whisper = cat === 'v2t' ? dl.filter(d => d.category === 'v2t').map(d => opt(d, engineBadge)) : [];
+    const vision = dl.filter(d => { const e = catalogEntry(d.file); return e && e.mmproj; }).map(opt);
+    const whisper = cat === 'v2t' ? dl.filter(d => d.category === 'v2t').map(opt) : [];
     return [...vision, ...whisper];
   }
   if (cat === 't2i' || cat === 'i2i')
-    return dl.filter(d => d.category === 't2i' || d.category === 'i2i').map(d => opt(d, engineBadge));
-  if (cat === 't2v') return dl.filter(d => d.category === 't2v').map(d => opt(d, engineBadge));
+    return dl.filter(d => d.category === 't2i' || d.category === 'i2i').map(opt);
+  if (cat === 't2v') return dl.filter(d => d.category === 't2v').map(opt);
   return [];
 }
 function catLocalFile(cat) {
@@ -321,19 +424,57 @@ const VISION_NO = /(deepseek-(chat|reasoner|v3|r1)|llama-?3(\.|-|$)|llama-?2|mis
 const NONCHAT_MODEL = /(flux|stable-diffusion|sd-?turbo|sdxl|dall-e|gpt-image|imagen|seedream|recraft|ideogram|qwen-image|-image\b|kling|wan2|veo-|sora|runway|tts|kokoro|piper|whisper|embedding|rerank)/;
 const IMAGE_YES = /(flux|stable-diffusion|sd-?turbo|sdxl|dall-e|gpt-image|imagen|image|img|seedream|recraft|ideogram|hidream|kontext|photon)/;
 const IMAGE_NO = /(claude|llama|deepseek|mistral|qwen|gpt-4o|gpt-4\.1|gpt-5|gemini|command|sonar)/;
+// Kemampuan provider (caps preset): pemilih Cloud per kategori HANYA
+// menampilkan provider yang mampu kategori itu. Nama bebas tidak mengubah
+// kind/caps. Entri lama tanpa kind/caps ditebak dari secret/base.
+const KIND_CAPS = {
+  openrouter: ['chat', 'i2t', 'v2t', 't2i', 'i2i'], openai: ['chat', 'i2t', 'v2t', 't2i', 'i2i', 'tts'],
+  groq: ['chat'], deepseek: ['chat'], together: ['chat', 't2i'],
+  ollama: ['chat', 'i2t', 'v2t'], lmstudio: ['chat', 'i2t', 'v2t'],
+  custom: ['chat', 'i2t', 'v2t', 'tts'], gemini: ['chat', 'i2t', 'v2t', 'tts', 't2v'],
+  claude: ['chat', 'i2t', 'v2t'], elevenlabs: ['tts'],
+  huggingface: ['chat', 'tts', 't2i', 'i2i', 't2v'], fal: ['t2i', 'i2i', 't2v'],
+  stability: ['t2i'], replicate: ['t2i', 'i2i', 't2v'], pollinations: ['t2v'],
+};
+function provKind(p) {
+  if (!p) return 'custom';
+  if (KIND_CAPS[p.kind]) return p.kind;
+  const preset = (S?.providerPresets || []).find(x => x.secret && x.secret === p.secret);
+  if (preset?.kind) return preset.kind;
+  const base = String(p.base || '').toLowerCase(), name = String(p.name || '').toLowerCase();
+  if (base.includes('openrouter.ai') || p.secret === 'apikey_0') return 'openrouter';
+  if (base.includes('api.openai.com') || p.secret === 'apikey_1') return 'openai';
+  if (base.includes('api.groq.com') || p.secret === 'apikey_2') return 'groq';
+  if (base.includes('api.deepseek.com') || p.secret === 'apikey_3') return 'deepseek';
+  if (base.includes('api.together') || p.secret === 'apikey_4') return 'together';
+  if (base.includes('generativelanguage.googleapis.com')) return 'gemini';
+  if (base.includes('api.anthropic.com') || name === 'claude') return 'claude';
+  if (base.includes('api.elevenlabs.io')) return 'elevenlabs';
+  if (base.includes('huggingface.co')) return 'huggingface';
+  if (base.includes('fal.run')) return 'fal';
+  if (base.includes('api.stability.ai')) return 'stability';
+  if (base.includes('api.replicate.com')) return 'replicate';
+  if (base.includes('pollinations.ai')) return 'pollinations';
+  if (/:11434\b/.test(base) || p.secret === 'apikey_5' || name.startsWith('ollama')) return 'ollama';
+  if (/:1234\b/.test(base) || p.secret === 'apikey_6' || name.startsWith('lm studio')) return 'lmstudio';
+  return 'custom';
+}
+function provCaps(p) {
+  const caps = Array.isArray(p?.caps) ? p.caps.filter(c => CAT_KEYS.includes(c)) : [];
+  return caps.length ? caps : (KIND_CAPS[provKind(p)] || KIND_CAPS.custom);
+}
+const provPreset = p => (S?.providerPresets || []).find(x => x.kind === provKind(p)) || null;
+// Nama bebas entri provider untuk provider media tetap (gambar/video):
+// bila user menambah preset-nya dan mengganti nama, nama itu yang tampil.
+const mediaProvName = p => (providers().find(x => provKind(x) === (p.kind || p.id)) || {}).name || p.name;
 function providerFit(cat, p) {
-  const model = String(p.model || '').toLowerCase(), base = String(p.base || '').toLowerCase(),
-    name = String(p.name || '').toLowerCase();
+  const model = String(p.model || '').toLowerCase(), base = String(p.base || '').toLowerCase();
+  if (!provCaps(p).includes(cat)) return 'no';
   if (!base) return 'no';
-  if (cat === 'tts') {
-    if (/(api\.deepseek\.com|anthropic\.com|:11434|:1234)/.test(base) || /(ollama|lm studio)/.test(name)) return 'no';
-    if (/(api\.openai\.com|api\.groq\.com)/.test(base) || /^(openai|groq)$/.test(name)) return 'yes';
-    return 'unknown';
-  }
+  if (cat === 'tts') return 'yes'; // kind-nya memang TTS (caps)
   if (!model) return 'no';
   if (cat === 'chat') return NONCHAT_MODEL.test(model) ? 'no' : 'yes';
-  // i2t / v2t butuh vision.
-  if (base.includes('api.deepseek.com')) return 'no';
+  // i2t / v2t butuh vision: model teks-saja yang dikenal tidak ditampilkan.
   if (VISION_YES.test(model)) return 'yes';
   if (VISION_NO.test(model)) return 'no';
   return 'unknown';
@@ -342,34 +483,69 @@ function imageProvFit(cat, p) {
   if (cat === 'i2i' && p.edit === false) return 'no'; // provider ini tidak bisa edit di aplikasi
   const model = String(imgModelVal(p) || '').toLowerCase();
   if (!model) return 'no';
+  if (p.id === 'huggingface') return /^[\w.-]+\/[\w.-]+/.test(model) ? 'yes' : 'unknown';
   if (IMAGE_YES.test(model)) return 'yes';
   if (IMAGE_NO.test(model)) return 'no';
   return 'unknown';
 }
-function videoFit() {
-  const ep = String(S.settings.strings.media_fal_endpoint || '').toLowerCase();
-  if (/(text-to-video|image-to-video)/.test(ep)) return 'yes';
-  if (/(flux|text-to-image|image-to-image|stable-diffusion)/.test(ep)) return 'no';
+const vidModelVal = p => S.settings.strings['media_vid_model_' + p.id]
+  || (p.id === 'fal' ? S.settings.strings.media_fal_endpoint : '') || p.model || '';
+function videoProvFit(p) {
+  const model = String(vidModelVal(p) || '').toLowerCase();
+  if (p.id === 'custom') return 'unknown'; // tetap tampil; badge bila endpoint belum diisi
+  if (!model) return 'no';
+  if (p.id === 'fal') {
+    if (/(text-to-video|image-to-video)/.test(model)) return 'yes';
+    if (/(flux|text-to-image|image-to-image|stable-diffusion)/.test(model)) return 'no';
+    return 'unknown';
+  }
+  if (p.id === 'gemini') return /(gemini-omni|veo)/.test(model) ? 'yes' : 'no';
+  if (p.id === 'huggingface' || p.id === 'replicate') return /^[\w.-]+\/[\w.-]+/.test(model) ? 'yes' : 'unknown';
   return 'unknown';
 }
-// Pilihan Cloud dari menu Provider (gambar/video: bagian Gambar & Video-nya).
+const ttsModelVal = p => {
+  const kind = provKind(p);
+  return S.settings.strings['tts_model_' + kind] || S.ttsDefaults?.[kind]?.model || p.model || '';
+};
+const ttsVoiceVal = p => {
+  const kind = provKind(p);
+  return S.settings.strings['tts_voice_' + kind] || S.ttsDefaults?.[kind]?.voice || '';
+};
+// Pilihan Cloud per kategori: hanya yang mampu (caps + model cocok).
+// Gambar/video dari daftar provider media; kategori lain dari entri Provider.
 function cloudOptions(cat) {
   if (cat === 't2i' || cat === 'i2i')
-    return (S.imageProviders || []).map(p => ({ value: p.id, name: p.name,
-      sub: imgModelVal(p), keyMissing: !S.hasKeys[p.secret], fit: imageProvFit(cat, p) }));
-  if (cat === 't2v') return [{ value: 'fal', name: 'fal.ai',
-    sub: S.settings.strings.media_fal_endpoint || '', keyMissing: !S.hasKeys.fal_apikey, fit: videoFit() }];
-  return providers().map(p => ({ value: p.id, name: p.name,
-    sub: cat === 'tts' ? (S.settings.strings.tts_cloud_model || 'tts-1') : (p.model || '—'),
-    keyMissing: provNeedsKey(p) && !S.hasKeys[p.secret], fit: providerFit(cat, p) }));
+    return (S.imageProviders || [])
+      .map(p => ({ value: p.id, name: mediaProvName(p), sub: imgModelVal(p),
+        keyMissing: !S.hasKeys[p.secret], fit: imageProvFit(cat, p), note: p.note }))
+      .filter(o => o.fit !== 'no');
+  if (cat === 't2v')
+    return (S.videoProviders || [{ id: 'fal', kind: 'fal', name: 'fal.ai', secret: 'fal_apikey', model: '' }])
+      .map(p => ({ value: p.id, name: mediaProvName(p), sub: vidModelVal(p),
+        keyMissing: p.id === 'custom' ? !S.settings.strings.media_vid_base_custom : !S.hasKeys[p.secret],
+        fit: videoProvFit(p), note: p.note }))
+      .filter(o => o.fit !== 'no');
+  return providers()
+    .map(p => ({ value: p.id, name: p.name,
+      sub: cat === 'tts' ? ttsModelVal(p) : (p.model || '—'),
+      keyMissing: provNeedsKey(p) && !S.hasKeys[p.secret], fit: providerFit(cat, p),
+      note: provPreset(p)?.[lang === 'id' ? 'note' : 'noteEn'] || provPreset(p)?.note || '' }))
+    .filter(o => o.fit !== 'no');
 }
 function catCloudId(cat) {
   const opts = cloudOptions(cat);
   const saved = S.settings.strings['cat_cloud_' + cat];
   if (saved && opts.some(o => o.value === saved)) return saved;
-  if (cat === 't2i' || cat === 'i2i') return imgProv()?.id || opts[0]?.value || '';
-  if (cat === 't2v') return 'fal';
-  return activeProv()?.id || opts[0]?.value || '';
+  if (cat === 't2i' || cat === 'i2i') {
+    const cur = S.settings.strings.media_image_provider;
+    return opts.some(o => o.value === cur) ? cur : (opts[0]?.value || '');
+  }
+  if (cat === 't2v') {
+    const cur = S.settings.strings.media_video_provider || 'fal';
+    return opts.some(o => o.value === cur) ? cur : (opts[0]?.value || '');
+  }
+  const act = activeProv();
+  return (act && opts.some(o => o.value === act.id)) ? act.id : (opts[0]?.value || '');
 }
 const cloudOpt = cat => cloudOptions(cat).find(o => o.value === catCloudId(cat)) || null;
 function catChoiceLabel(cat) {
@@ -382,6 +558,29 @@ function catChoiceLabel(cat) {
   return 'Cloud · ' + (o ? o.name + (o.sub ? ' · ' + o.sub : '') : (lang === 'id' ? 'belum ada provider' : 'no provider yet'));
 }
 function setCatChoice(cat, source, value) {
+  // Model yang mesinnya belum jalan / paketnya belum lengkap tidak boleh
+  // dipilih aktif — tolak di sini juga, bukan cuma tombolnya dimatikan.
+  if (source === 'local' && value) {
+    const o = localOptions(cat).find(x => x.value === value);
+    const e = catalogEntry(value);
+    if ((o && o.disabled) || (e && !entryEngineReady(e))) {
+      const idn = lang === 'id';
+      $('status').textContent = idn
+        ? `${e?.name || value} belum bisa dipilih: mesin Local-nya belum terpasang di Windows v1.8.4. `
+          + (cat === 'tts' ? 'Pakai Suara Windows (Local) atau Cloud.'
+            : cat === 'v2t' ? 'Pakai vision Local/Cloud dari frame video.'
+            : 'Pakai Cloud di pemilih model.')
+        : `${e?.name || value} cannot be selected yet: its Local engine is not bundled on Windows v1.8.4. `
+          + (cat === 'tts' ? 'Use the Windows voice (Local) or Cloud.' : 'Use Cloud in the model picker.');
+      return false;
+    }
+    if (e && !packageState(e).complete) {
+      $('status').textContent = lang === 'id'
+        ? `Paket ${e.name} belum lengkap — Download sisanya dulu di Kelola Model.`
+        : `${e.name} package is incomplete — download the rest in Manage Models first.`;
+      return false;
+    }
+  }
   S.settings.strings['cat_source_' + cat] = source;
   if (source === 'cloud') S.settings.strings['cat_cloud_' + cat] = value;
   else S.settings.strings['cat_local_' + cat] = value;
@@ -393,7 +592,10 @@ function setCatChoice(cat, source, value) {
   }
   if ((cat === 't2i' || cat === 'i2i') && source === 'cloud')
     S.settings.strings.media_image_provider = value;
+  if (cat === 't2v' && source === 'cloud')
+    S.settings.strings.media_video_provider = value;
   persistSettings(); renderAll(); renderComposerMode();
+  return true;
 }
 // ---------- model tidak cocok kategori: ganti / tawarkan yang cocok ----------
 // Pilihan warisan/default (user belum memilih sendiri untuk kategori ini) atau
@@ -411,24 +613,61 @@ function catFit(cat) {
   const explicitSource = ['cloud', 'local'].includes(S.settings.strings['cat_source_' + cat]);
   const value = source === 'cloud' ? catCloudId(cat) : catLocalFile(cat);
   const cur = opts.find(o => o.value === value && !o.disabled);
-  // Pilihan tersimpan sudah tidak ada / tidak bisa dipakai (provider/model
-  // dihapus, mmproj hilang): fallback diam-diam lama diganti pemberitahuan.
-  const stale = savedVal !== undefined && !opts.some(o => o.value === savedVal && !o.disabled);
+  // Pilihan tersimpan sudah tidak ada (provider/model dihapus) = stale.
+  // Tersimpan tapi tidak mampu kategori ini (caps/model) = fit: providernya
+  // tidak ditampilkan di pemilih Cloud kategori ini, pilihan eksplisit
+  // ditawari pengganti, warisan diganti terlihat.
+  const savedExists = savedVal !== undefined && (source === 'cloud'
+    ? providers().some(x => x.id === savedVal)
+      || (S.imageProviders || []).some(x => x.id === savedVal)
+      || (S.videoProviders || []).some(x => x.id === savedVal)
+    : !!catalogEntry(savedVal) || (S.downloaded || []).some(d => d.file === savedVal));
+  const savedBad = savedVal !== undefined && !opts.some(o => o.value === savedVal && !o.disabled);
+  const stale = savedBad && !savedExists;
+  const incapable = savedBad && savedExists && source === 'cloud';
+  // Warisan (belum memilih untuk kategori ini): provider aktif/media lama
+  // yang tidak mampu kategori ini memicu ganti terlihat, bukan fallback diam.
+  const inherited = source === 'cloud' && savedVal === undefined
+    ? (cat === 't2i' || cat === 'i2i' ? S.settings.strings.media_image_provider
+      : cat === 't2v' ? (S.settings.strings.media_video_provider || 'fal')
+      : activeProv()?.id)
+    : undefined;
+  const inheritedBad = !!inherited && !opts.some(o => o.value === inherited && !o.disabled)
+    && (providers().some(x => x.id === inherited)
+      || (S.imageProviders || []).some(x => x.id === inherited)
+      || (S.videoProviders || []).some(x => x.id === inherited));
+  // Tersimpan aktif tapi mesinnya belum jalan / paket belum lengkap:
+  // wajib dialihkan otomatis ke jalur berfungsi, dengan pemberitahuan.
+  const savedOpt = source === 'local' && savedVal !== undefined
+    ? opts.find(o => o.value === savedVal) : null;
+  const engineDead = !!(savedOpt && savedOpt.engineDead);
+  const incomplete = !!(savedOpt && savedOpt.incomplete);
   let reason = '';
-  if (stale) reason = 'stale';
+  if (engineDead) reason = 'engine';
+  else if (incomplete) reason = 'incomplete';
+  else if (stale) reason = 'stale';
+  else if (incapable || inheritedBad) reason = 'fit';
   else if (!cur) reason = 'none';
   else if (cur.fit === 'no') reason = 'fit';
   else if (cur.keyMissing) reason = 'key';
-  const fromValue = stale ? savedVal : value;
-  const fromLabel = stale
-    ? (source === 'cloud' ? 'Cloud' : 'Local') + ' · ' + (savedVal || '—')
+  const fromValue = (stale || incapable) ? savedVal : inheritedBad ? inherited : value;
+  const badProv = (incapable || inheritedBad)
+    ? providers().find(x => x.id === fromValue)
+      || (S.imageProviders || []).find(x => x.id === fromValue)
+      || (S.videoProviders || []).find(x => x.id === fromValue) : null;
+  const fromLabel = savedOpt
+    ? optLabel(source, savedOpt)
+    : badProv
+    ? 'Cloud · ' + (badProv.name || fromValue) + (badProv.model ? ' · ' + badProv.model : '')
+    : stale
+    ? (source === 'cloud' ? 'Cloud' : 'Local') + ' · ' + ((catalogEntry(savedVal) || {}).name || savedVal || '—')
     : (cur ? optLabel(source, cur) : (source === 'cloud' ? 'Cloud' : 'Local'));
   const candidates = [];
   for (const src of ['cloud', 'local']) {
     const list = src === 'cloud' ? cloudOptions(cat) : localOptions(cat);
     for (const o of list) {
       if (o.disabled || o.fit === 'no' || o.keyMissing) continue;
-      if (src === source && o.value === value && !stale) continue; // yang sekarang
+      if (src === source && o.value === value && !stale && !incapable && !inheritedBad) continue; // yang sekarang
       candidates.push({ source: src, value: o.value, fit: o.fit || 'unknown',
         label: optLabel(src, o), short: optShort(src, o) });
     }
@@ -439,6 +678,7 @@ function catFit(cat) {
     || (a.source === source ? 0 : 1) - (b.source === source ? 0 : 1));
   return { ok: !reason, cat, source, value, fromValue, fromLabel, reason, stale,
     explicit: explicitSource && savedVal !== undefined && !stale,
+    engineDead, incomplete,
     candidate: candidates[0] || null, candidates };
 }
 function ensureCatFit(cat) {
@@ -447,16 +687,31 @@ function ensureCatFit(cat) {
   const dismissKey = cat + '|' + f.source + '|' + f.fromValue + '|'
     + (f.candidate ? f.candidate.source + ':' + f.candidate.value : 'none');
   if (f.ok || fitDismissed.has(dismissKey)) {
-    if (fitNotice && fitNotice.cat === cat) fitNotice = null;
+    // Pemberitahuan pengalihan tetap tampil sampai ditutup user.
+    if (fitNotice && fitNotice.cat === cat && fitNotice.kind !== 'switched') fitNotice = null;
     renderFitBar(); return f;
   }
-  const cand = f.candidate;
-  if (cand && cand.fit === 'yes' && (!f.explicit || f.stale)) {
+  let cand = f.candidate;
+  // Mesin belum jalan / paket belum lengkap: alihkan otomatis walau pilihan
+  // lama eksplisit; tanpa kandidat pun pindah ke jalur berfungsi bawaan
+  // (TTS: Suara Windows; gambar/video: Cloud; sisanya Cloud pertama).
+  if ((f.reason === 'engine' || f.reason === 'incomplete') && !cand) {
+    if (cat === 'tts') cand = { source: 'local', value: '', fit: 'yes',
+      label: 'Local · ' + (lang === 'id' ? 'Suara Windows' : 'Windows voice'),
+      short: 'Local · ' + (lang === 'id' ? 'Suara Windows' : 'Windows voice') };
+    else {
+      const cloud = cloudOptions(cat).find(o => o.fit !== 'no');
+      if (cloud) cand = { source: 'cloud', value: cloud.value, fit: cloud.fit || 'unknown',
+        label: optLabel('cloud', cloud), short: optShort('cloud', cloud) };
+    }
+  }
+  if (cand && ((f.reason === 'engine' || f.reason === 'incomplete')
+      || (cand.fit === 'yes' && (!f.explicit || f.stale)))) {
     const from = { source: f.source, value: f.fromValue };
     setCatChoice(cat, cand.source, cand.value); // chip + ringkasan composer ikut berubah
     fitNotice = { cat, kind: 'switched', reason: f.reason, from, fromLabel: f.fromLabel,
       to: { source: cand.source, value: cand.value }, toLabel: cand.label,
-      restorable: !f.stale && f.reason !== 'none' };
+      restorable: !f.stale && f.reason !== 'none' && f.reason !== 'engine' && f.reason !== 'incomplete' };
     $('status').textContent = (lang === 'id' ? 'Diganti ke ' : 'Switched to ') + cand.label;
   } else {
     fitNotice = { cat, kind: 'offer', reason: f.reason, fromLabel: f.fromLabel,
@@ -465,11 +720,42 @@ function ensureCatFit(cat) {
   renderFitBar();
   return f;
 }
+// Model belum-jalan yang terlanjur tersimpan aktif di kategori mana pun
+// dialihkan otomatis ke jalur berfungsi; pemberitahuannya tampil di bar
+// kategori itu + ringkasan di status. Mengembalikan daftar pengalihan.
+function redirectEngineDeadLocals() {
+  if (!S) return [];
+  const switched = [];
+  for (const cat of CAT_KEYS) {
+    if (catSource(cat) !== 'local') continue;
+    const saved = S.settings.strings['cat_local_' + cat];
+    if (saved === undefined || saved === '') continue;
+    const o = localOptions(cat).find(x => x.value === saved);
+    const e = catalogEntry(saved);
+    if (!((o && o.disabled) || (e && !entryEngineReady(e)))) continue;
+    ensureCatFit(cat);
+    if (fitNotice && fitNotice.cat === cat && fitNotice.kind === 'switched') {
+      switched.push({ cat, fromLabel: fitNotice.fromLabel, toLabel: fitNotice.toLabel });
+      if (cat !== composerMode) { pendingFitNotices[cat] = fitNotice; fitNotice = null; }
+    }
+  }
+  if (switched.length) {
+    $('status').textContent = (lang === 'id'
+      ? 'Model Local yang mesinnya belum jalan dialihkan: '
+      : 'Local models whose engine is not bundled were redirected: ')
+      + switched.map(x => `${catName(x.cat)} → ${x.toLabel}`).join(' · ');
+  }
+  renderFitBar();
+  return switched;
+}
+const pendingFitNotices = {}; // pemberitahuan pengalihan per kategori
 function renderFitBar() {
   const bar = $('fitBar'); if (!bar) return;
   if (!fitNotice || fitNotice.cat !== composerMode) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
   const idn = lang === 'id', n = fitNotice, name = catName(n.cat);
-  const why = n.reason === 'stale' ? (idn ? 'Model lama tidak ada lagi' : 'The previous model is gone')
+  const why = n.reason === 'engine' ? (idn ? `${n.fromLabel} — mesin Local-nya belum terpasang, belum bisa dipakai` : `${n.fromLabel} — its Local engine is not bundled yet, cannot be used`)
+    : n.reason === 'incomplete' ? (idn ? `${n.fromLabel} — paketnya belum lengkap` : `${n.fromLabel} — its package is incomplete`)
+    : n.reason === 'stale' ? (idn ? 'Model lama tidak ada lagi' : 'The previous model is gone')
     : n.reason === 'key' ? `${n.fromLabel} — ${idn ? 'key belum ada' : 'no key yet'}`
     : n.reason === 'none' ? (idn ? `Belum ada model cocok untuk ${name}` : `No suitable model for ${name} yet`)
     : (idn ? `${n.fromLabel} tidak bisa ${name}` : `${n.fromLabel} can't do ${name}`);
@@ -521,29 +807,110 @@ function fitBarAction(act) {
 }
 // Blok pemilih ringkas: dua kolom Cloud | Local. Dipakai chip mode (menu)
 // dan tiap kategori di Kelola Model.
+// Baris katalog Local kategori itu yang belum terdownload lengkap: tetap
+// tampil di pemilih (jalur Local tidak disembunyikan), klik mengarah ke
+// download-nya di Kelola Model, statusnya jujur di baris itu sendiri.
+function localCatalogRows(cat) {
+  const idn = lang === 'id';
+  if (cat === 'chat') return []; // katalog chat banyak: cukup baris Download
+  const entries = (S.extraCatalog || []).filter(m =>
+    m.category === cat || (m.also || []).includes(cat)
+    || (cat === 'v2t' && (m.category === 'i2t' || m.category === 'omni')));
+  const downloadedPrimary = new Set(localOptions(cat).map(o => o.value));
+  return entries.filter(m => !downloadedPrimary.has(m.file)).map(m => {
+    const st = packageState(m), ready = entryEngineReady(m);
+    return { name: m.name, sub: `${fmtSize(entrySize(m))} · RAM ${m.minRamGb} GB`,
+      badge: st.anyPresent
+        ? (idn ? `sebagian ${st.okCount}/${st.fileCount} file — download sisanya` : `partial ${st.okCount}/${st.fileCount} files — download the rest`)
+        : ready ? (idn ? 'belum didownload' : 'not downloaded')
+        : (idn ? 'belum didownload · mesin belum ada' : 'not downloaded · engine not bundled') };
+  });
+}
 function srcPickHtml(cat, inPanel) {
   const idn = lang === 'id', src = catSource(cat);
-  const row = (source, o, selected) => `<button class="srcRow${selected ? ' on' : ''}" data-pick="${cat}|${source}|${esc(o.value)}"
-      ${o.disabled ? 'disabled' : ''} aria-pressed="${selected}">
+  // Cloud DAN Local selalu tampil di semua kategori, walau API key kosong,
+  // model local belum didownload, atau mesinnya belum siap.
+  const row = (source, o, selected) => {
+    // Baris Local yang belum bisa dipakai (mesin belum ada / paket belum
+    // lengkap) tidak dimatikan diam-diam: klik mengarah ke Kelola Model
+    // kategori itu, badge-nya menjelaskan status jujurnya.
+    if (source === 'local' && o.disabled)
+      return `<button class="srcRow srcGo" data-gomodels="${cat}" aria-pressed="false"
+        title="${esc(o.badge || '')}">
+        <span class="srcDot">○</span>
+        <span class="srcMain"><b>${esc(o.name)}</b>${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span>
+        ${o.badge ? `<span class="srcBadge warn">${esc(o.badge)}</span>` : ''}</button>`;
+    const pickBtn = `<button class="srcRow${selected ? ' on' : ''}" data-pick="${cat}|${source}|${esc(o.value)}"
+      aria-pressed="${selected}" ${o.note ? `title="${esc(o.note)}"` : ''}>
       <span class="srcDot">${selected ? '●' : '○'}</span>
       <span class="srcMain"><b>${esc(o.name)}</b>${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span>
       ${o.badge ? `<span class="srcBadge">${esc(o.badge)}</span>` : ''}
-      ${o.fit === 'no' ? `<span class="srcBadge warn">${idn ? 'tidak cocok' : 'not suitable'}</span>`
-        : o.keyMissing ? `<span class="srcBadge warn">${idn ? 'key belum ada' : 'no key'}</span>` : ''}</button>`;
+      ${o.keyMissing ? `<span class="srcBadge warn">${idn ? 'key belum ada' : 'no key'}</span>` : ''}</button>`;
+    // Tombol Sample per provider/model Cloud: generate persis SAMPLE_PHRASE
+    // sesuai kategori, setelah konfirmasi biaya/kuota (lihat sampleCloud).
+    if (source !== 'cloud') return pickBtn;
+    return `<div class="srcRowWrap">${pickBtn}<button class="srcSample" data-samplecloud="${cat}|${esc(o.value)}"
+      title="${esc(idn ? 'Sample: generate “' + SAMPLE_PHRASE + '” dengan provider ini (konfirmasi biaya/kuota dulu)'
+                       : 'Sample: generate “' + SAMPLE_PHRASE + '” with this provider (cost/quota confirmation first)')}">▶ Sample</button></div>`;
+  };
+  const goRow = (name, sub, badge) => `<button class="srcRow srcGo" data-gomodels="${cat}">
+      <span class="srcDot">○</span>
+      <span class="srcMain"><b>${esc(name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span>
+      ${badge ? `<span class="srcBadge warn">${esc(badge)}</span>` : ''}</button>`;
   const cloud = cloudOptions(cat), local = localOptions(cat);
+  const catalogRows = localCatalogRows(cat);
   const cloudEmpty = !cloud.length
     ? `<button class="srcRow srcGo" data-goprov="${cat}">${idn ? '+ Tambah provider' : '+ Add provider'}</button>` : '';
   const cloudKey = cloud.some(o => o.keyMissing)
     ? `<button class="srcRow srcGo" data-goprov="${cat}">${idn ? 'Isi API key di Provider →' : 'Add API key in Provider →'}</button>` : '';
-  const localEmpty = !local.length
-    ? (inPanel ? `<p class="muted srcEmpty">${idn ? 'Belum ada yang terdownload — pilih di bawah.' : 'None downloaded yet — pick below.'}</p>`
-      : `<button class="srcRow srcGo" data-gomodels="${cat}">${idn ? 'Download di Kelola Model →' : 'Download in Manage Models →'}</button>`) : '';
+  // Jalur download Local selalu ada: baris katalog per model, atau baris
+  // Download umum (Chat / katalog kosong).
+  const localGo = catalogRows.map(r => goRow(r.name, r.sub, r.badge)).join('')
+    + (cat === 'chat' || (!local.length && !catalogRows.length)
+      ? goRow(idn ? 'Download di Kelola Model →' : 'Download in Manage Models →',
+          idn ? 'model Local kategori ini' : 'Local models for this category',
+          local.length ? '' : (idn ? 'belum didownload' : 'not downloaded'))
+      : '');
   return `<div class="srcPick">
     <div class="srcCol"><div class="srcHead${src === 'cloud' ? ' on' : ''}">Cloud</div>
       ${cloud.map(o => row('cloud', o, src === 'cloud' && o.value === catCloudId(cat))).join('')}${cloudEmpty}${cloudKey}</div>
     <div class="srcCol"><div class="srcHead${src === 'local' ? ' on' : ''}">Local</div>
-      ${local.map(o => row('local', o, src === 'local' && o.value === catLocalFile(cat))).join('')}${localEmpty}</div>
+      ${local.map(o => row('local', o, src === 'local' && o.value === catLocalFile(cat))).join('')}${localGo}</div>
   </div>`;
+}
+// Sample Cloud per provider/model: kalimat/prompt persis SAMPLE_PHRASE,
+// sesuai kategori. Wajib konfirmasi biaya/kuota dulu (sample bisa berbayar
+// atau makan free tier terbatas — tidak ada yang gratis tanpa batas),
+// termasuk TTS Cloud. Server LAN (Ollama/LM Studio) tanpa biaya API.
+async function sampleCloud(cat, value) {
+  const idn = lang === 'id';
+  const o = cloudOptions(cat).find(x => x.value === value);
+  if (!o) return;
+  $('modeMenu').classList.add('hidden');
+  if (o.keyMissing) {
+    $('status').textContent = idn
+      ? `Sample ${o.name}: API key/endpoint belum diisi — isi dulu di menu Provider.`
+      : `Sample ${o.name}: API key/endpoint missing — add it in Provider first.`;
+    provEditId = ''; provDraft = {};
+    if (['t2i', 'i2i', 't2v'].includes(cat)) provExtra.media = true;
+    openPanel('settings'); return;
+  }
+  const lan = /ollama|lm studio/i.test(o.name) && cat !== 't2i' && cat !== 't2v';
+  const ok = await askConfirm(idn
+    ? `Sample ${catName(cat)} lewat ${o.name}${o.sub ? ' · ' + o.sub : ''} dengan kalimat/prompt persis:\n“${SAMPLE_PHRASE}”\n\n`
+      + (lan ? 'Server LAN milikmu: tanpa biaya API, tapi memakai PC server itu. Lanjut?'
+             : 'Generate ini memakai API key/saldo/kuota provider itu dan bisa berbayar; free tier (bila ada) terbatas, bukan gratis tanpa batas. Lanjut?')
+      + (o.note ? '\n\n' + o.note : '')
+    : `Sample ${catName(cat)} via ${o.name}${o.sub ? ' · ' + o.sub : ''} with the exact sentence/prompt:\n“${SAMPLE_PHRASE}”\n\n`
+      + (lan ? 'Your LAN server: no API cost, but it uses that PC. Continue?'
+             : 'This generation uses that provider API key/balance/quota and may cost money; any free tier is limited, not unlimited free. Continue?'));
+  if (!ok) { focusInput(); return; }
+  setCatChoice(cat, 'cloud', value);
+  closePanel();
+  setComposerMode(cat, false);
+  $('input').value = SAMPLE_PHRASE;
+  sampleConfirmed = true; // jangan konfirmasi biaya dua kali di send*
+  try { await send(); } finally { sampleConfirmed = false; }
 }
 function wireSrcPick(root, after) {
   root.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => {
@@ -551,6 +918,10 @@ function wireSrcPick(root, after) {
     setCatChoice(cat, source, rest.join('|'));
     if (cat === composerMode) ensureCatFit(cat); // pilihan tidak cocok -> tawaran terlihat
     if (after) after(cat);
+  });
+  root.querySelectorAll('[data-samplecloud]').forEach(b => b.onclick = () => {
+    const [cat, ...rest] = b.dataset.samplecloud.split('|');
+    sampleCloud(cat, rest.join('|'));
   });
   root.querySelectorAll('[data-goprov]').forEach(b => b.onclick = () => {
     $('modeMenu').classList.add('hidden');
@@ -609,7 +980,7 @@ function renderSidebar() {
   $('sideNav').innerHTML = [['models',t('models') + (S.downloaded.length ? ' · ' + S.downloaded.length : ''),'navMain'],['settings',t('settings'),''],['backup',t('backup'),''],['credit',t('credit'),'']]
     .map(([k,v,c])=>`<button data-panel="${k}" class="${c}${panelKind===k?' on':''}" data-tip="${esc(v)}" aria-label="${esc(v)}"><span class="navIcon">${NAV_ICONS[k]}</span><span class="navLabel">${esc(v)}</span></button>`).join('');
   document.querySelectorAll('#sideNav button').forEach(b => b.onclick = () => {
-    if (b.dataset.panel === 'models') { openCats = new Set(); openTiers = new Set(); modelQuery = ''; }
+    if (b.dataset.panel === 'models') resetModelFolds();
     if (b.dataset.panel === 'settings') { provEditId = ''; provDraft = {}; }
     openPanel(b.dataset.panel);
   });
@@ -697,9 +1068,9 @@ async function sendTts(text) {
   if (!text) { $('status').textContent = idn ? 'Tulis teks dulu, lalu kirim.' : 'Write some text first, then send.'; focusInput(); return; }
   ensureCatFit('tts');
   const src = catSource('tts');
-  if (src === 'cloud' && S.settings.bools.media_cost_confirm !== false && !await askConfirm(idn
-    ? 'Text to Speech Cloud memakai API key provider pilihanmu dan bisa berbayar. Lanjut?'
-    : 'Cloud Text to Speech uses your provider API key and may cost money. Continue?')) { focusInput(); return; }
+  if (src === 'cloud' && !sampleConfirmed && S.settings.bools.media_cost_confirm !== false && !await askConfirm(idn
+    ? 'Text to Speech Cloud memakai API key/kuota provider pilihanmu dan bisa berbayar (free tier terbatas). Lanjut?'
+    : 'Cloud Text to Speech uses your provider API key/quota and may cost money (limited free tier). Continue?')) { focusInput(); return; }
   if (!conv()) newChat();
   const c = conv();
   c.messages.push({ role: 'user', content: text, ts: Date.now() });
@@ -711,10 +1082,11 @@ async function sendTts(text) {
   renderAll(); const typingEl = $('typing'); if (typingEl) typingEl.textContent = streamText;
   try {
     const voice = ttsPickVoice();
+    const ttsProv = providers().find(x => x.id === catCloudId('tts'));
     const r = await window.mz.ttsFile({ text, source: src, category: 'tts',
       providerId: src === 'cloud' ? catCloudId('tts') : '',
-      model: S.settings.strings.tts_cloud_model || 'tts-1',
-      cloudVoice: S.settings.strings.tts_cloud_voice || 'alloy',
+      model: ttsProv ? ttsModelVal(ttsProv) : (S.settings.strings.tts_cloud_model || 'gpt-4o-mini-tts'),
+      cloudVoice: ttsProv ? ttsVoiceVal(ttsProv) : (S.settings.strings.tts_cloud_voice || 'alloy'),
       localModel: src === 'local' ? catLocalFile('tts') : '',
       voice: voice?.name || '',
       rate: S.settings.strings.tts_rate || '1', lang: idn ? 'id-ID' : 'en-US' });
@@ -770,12 +1142,13 @@ async function sendMediaGenerate(kind, text) {
   }
   ensureCatFit(kind);
   const src = catSource(kind);
-  if (src === 'cloud' && S.settings.bools.media_cost_confirm !== false && !await askConfirm(idn
-    ? 'Generate media memakai API key provider pilihanmu (gambar) / fal.ai (video) dan bisa berbayar. Lanjut?'
-    : 'Media generation uses your own image provider / fal.ai keys and may cost money. Continue?')) { focusInput(); return; }
+  if (src === 'cloud' && !sampleConfirmed && S.settings.bools.media_cost_confirm !== false && !await askConfirm(idn
+    ? 'Generate media memakai API key/saldo/kuota provider pilihanmu dan bisa berbayar (free tier terbatas, bukan gratis tanpa batas). Lanjut?'
+    : 'Media generation uses your chosen provider API key/balance/quota and may cost money (limited free tier, not unlimited free). Continue?')) { focusInput(); return; }
   if (!conv()) newChat();
   const c = conv(), srcImg = attach?.kind === 'photo' ? attach : null;
-  const label = kind === 't2v' ? (idn ? 'Generate video lewat fal.ai…' : 'Generating video via fal.ai…')
+  const vidProv = (S.videoProviders || []).find(x => x.id === catCloudId('t2v'));
+  const label = kind === 't2v' ? (idn ? `Generate video lewat ${vidProv ? mediaProvName(vidProv) : 'Cloud'}…` : `Generating video via ${vidProv ? mediaProvName(vidProv) : 'Cloud'}…`)
     : kind === 'i2i' ? (idn ? 'Mengedit gambar…' : 'Editing image…') : (idn ? 'Generate gambar…' : 'Generating image…');
   generatingKind = 'media'; setGenerating(true); streamText = label; renderAll();
   const typingEl = $('typing'); if (typingEl) typingEl.textContent = label;
@@ -785,7 +1158,11 @@ async function sendMediaGenerate(kind, text) {
     if (kind === 't2v') {
       r = await window.mz.mediaVideo({ prompt: text, imageDataUrl: srcImg?.dataUrl, category: kind,
         source: src, localModel: src === 'local' ? catLocalFile(kind) : '',
-        endpoint: S.settings.strings.media_fal_endpoint, duration: S.settings.strings.media_video_duration,
+        provider: vidProv?.id || catCloudId('t2v'),
+        model: vidProv ? vidModelVal(vidProv) : '',
+        endpoint: S.settings.strings.media_fal_endpoint,
+        base: S.settings.strings.media_vid_base_custom || '',
+        duration: S.settings.strings.media_video_duration,
         ratio: S.settings.strings.media_video_ratio, extra: S.settings.strings.media_fal_extra });
     } else {
       const prov = (S.imageProviders || []).find(x => x.id === catCloudId(kind)) || imgProv();
@@ -946,20 +1323,50 @@ const field = (label, inner, hint) => `<div class="field"><label>${label}</label
 
 
 // ---------- Kelola Model: kategori collapsible, kartu ringkas ----------
-// Urutan kategori sama dengan pemilih kategori di composer. Default semua
-// terlipat; dibuka dari composer, kategori itu saja yang terbuka.
+// Semua kategori selalu terlipat saat panel pertama dibuka (resetModelFolds),
+// termasuk bila masuk dari composer/pemilih Cloud+Local — user membuka sendiri
+// kategori yang mau dilihat. Render ulang di dalam panel mempertahankan
+// lipatan yang sudah dibuka user.
 const MODEL_CATS = [
   ['chat', 'Chat'], ['omni', 'Semua dalam Satu'], ['tts', 'Text to Speech'], ['t2v', 'Text to Video'],
   ['t2i', 'Text to Image'], ['i2i', 'Image to Image'],
   ['i2t', 'Image to Text'], ['v2t', 'Video to Text'],
 ];
-const CHAT_TIERS = ['Ringan', 'Seimbang', 'Berat', 'Eksperimental', 'Uncensored'];
-function fillTtsVoices(sel) {
-  const vs = ttsVoices();
-  const cur = S.settings.strings.tts_voice || ttsPickVoice()?.voiceURI || '';
-  sel.innerHTML = vs.length
-    ? vs.map(v => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === cur ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')
-    : `<option value="">${lang === 'id' ? 'Suara bawaan Windows' : 'Windows default voice'}</option>`;
+// Ikon baris kategori: sama dengan pemilih kategori composer; Semua dalam
+// Satu tidak ada di composer, jadi ikon sparkle-dalam-kotak sendiri.
+const MODEL_CAT_ICONS = Object.fromEntries([
+  ...COMPOSER_MODES.map(m => [m.key, m.icon]),
+  ['omni', svgIcon('<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 7l1.4 3.6L17 12l-3.6 1.4L12 17l-1.4-3.6L7 12l3.6-1.4z"/>')],
+]);
+// Urutan tampil model Chat saja (Ringan -> Uncensored), BUKAN subkategori:
+// membuka kategori langsung daftar model, tier jadi label kecil di kartu.
+const CHAT_TIER_ORDER = ['Ringan', 'Seimbang', 'Berat', 'Eksperimental', 'Uncensored'];
+function fillTtsVoices(box) {
+  const idn = lang === 'id';
+  const list = voiceDisplayList();
+  const cur = ttsPickVoice();
+  if (!list.length) {
+    box.innerHTML = `<p class="muted">${idn ? 'Suara bawaan Windows' : 'Windows default voice'}</p>`;
+    return;
+  }
+  box.innerHTML = `<div class="voiceList">` + list.map(({ voice: v, human, tech }, i) => {
+    const on = cur && (v.voiceURI === cur.voiceURI || v.name === cur.name);
+    return `<div class="voiceRow${on ? ' on' : ''}">
+      <span class="voiceMain"><b>${esc(human)}</b><small>${esc(tech)}</small></span>
+      <button data-voicesample="${i}">▶ ${idn ? 'Putar sample' : 'Play sample'}</button>
+      <button data-voicepick="${i}" ${on ? 'disabled' : ''}>${on ? t('active') : t('use')}</button>
+    </div>`;
+  }).join('') + `</div>`;
+  box.querySelectorAll('[data-voicesample]').forEach(b => b.onclick = () =>
+    speakVoiceSample(list[+b.dataset.voicesample].voice));
+  box.querySelectorAll('[data-voicepick]').forEach(b => b.onclick = () => {
+    const v = list[+b.dataset.voicepick].voice;
+    S.settings.strings.tts_voice = v.voiceURI || v.name;
+    // Memilih suara Windows = jalur Local yang berfungsi.
+    S.settings.strings.cat_source_tts = 'local'; S.settings.strings.cat_local_tts = '';
+    persistSettings(); fillTtsVoices(box); renderComposerMode();
+    $('status').textContent = (idn ? 'Suara aktif: ' : 'Active voice: ') + list[+b.dataset.voicepick].human;
+  });
 }
 async function extractVideoFrames(file, count) {
   const url = URL.createObjectURL(file);
@@ -992,15 +1399,83 @@ async function extractVideoFrames(file, count) {
     return frames;
   } finally { URL.revokeObjectURL(url); }
 }
-// Kartu model ringkas: nama, ukuran · RAM, status, tombol. Detail di info.
-function modelCard({ id, name, meta, status, buttons, info, search, barPct, cats, tier }) {
-  return `<div class="card modelCard" data-search="${esc(search)}" data-cats="${cats || ''}" data-tier="${tier || ''}">
-    <div class="modelTop"><b>${esc(name)}</b><span style="flex:1"></span>
+// Kartu model ringkas: nama (+ label kecil mis. tier Chat), ukuran · RAM,
+// status, tombol Contoh + info. Tanpa subkategori/lipatan di dalam kategori.
+function modelCard({ id, name, meta, status, buttons, info, search, barPct, cats, tag, sample }) {
+  const idn = lang === 'id';
+  return `<div class="card modelCard" data-search="${esc(search)}" data-cats="${cats || ''}">
+    <div class="modelTop"><b>${esc(name)}</b>${tag ? `<span class="modelTag">${esc(tag)}</span>` : ''}<span style="flex:1"></span>
+      ${sample ? `<button class="sampleBtn" data-sample="${id}">${idn ? 'Contoh' : 'Sample'}</button>` : ''}
       ${info ? `<button class="infoBtn" data-info="${id}" title="Info" aria-label="Info">i</button>` : ''}</div>
     <div class="muted">${meta} · <span id="dlstat-${id}">${status}</span></div>
     ${barPct !== undefined ? `<div class="bar"><i id="dlbar-${id}" style="width:${barPct}%"></i></div>` : ''}
+    ${sample ? `<div class="sampleBox hidden" id="sample-${id}">${sample}</div>` : ''}
     ${info ? `<div class="infoBox hidden" id="info-${id}">${info}</div>` : ''}
     <div class="row modelBtns">${buttons}</div></div>`;
+}
+// Contoh hasil tiap model local: ilustrasi kecil tertanam (SVG), TIDAK
+// mengunduh aset, dan jujur berlabel contoh — bukan hasil model itu sendiri.
+function sampleArt(hue, gray) {
+  const c1 = gray ? '#3a3a40' : `hsl(${hue} 55% 42%)`, c2 = gray ? '#55555e' : `hsl(${(hue + 60) % 360} 70% 62%)`,
+    c3 = gray ? '#77777f' : `hsl(${(hue + 140) % 360} 60% 55%)`;
+  return `<svg class="sampleArt" viewBox="0 0 160 90" role="img" aria-label="contoh ilustrasi">
+    <rect width="160" height="90" fill="${c1}"/><circle cx="126" cy="22" r="11" fill="${c2}"/>
+    <path d="M0 90 L48 38 L84 90 Z" fill="${c3}"/><path d="M52 90 L104 30 L160 90 Z" fill="${c1}"/>
+    <path d="M0 90 L160 90 L160 78 Q80 66 0 80 Z" fill="${c2}" opacity=".65"/></svg>`;
+}
+function modelSampleHtml(m) {
+  const idn = lang === 'id';
+  const cat = m.category || 'chat';
+  const hue = [...String(m.id || m.name || 'x')].reduce((a, ch) => a + ch.charCodeAt(0) * 37, 0) % 360;
+  const label = `<div class="sampleLabel">${idn
+    ? 'Contoh ilustrasi — bukan hasil model ini, hanya gambaran jenis hasilnya.'
+    : 'Illustrative sample — not output from this model, just the kind of result.'}</div>`;
+  const q = idn ? 'Jelaskan fotosintesis dalam satu kalimat.' : 'Explain photosynthesis in one sentence.';
+  const a = idn ? 'Fotosintesis adalah cara tumbuhan mengubah cahaya matahari, air, dan CO₂ menjadi makanan dan oksigen.'
+    : 'Photosynthesis is how plants turn sunlight, water, and CO₂ into food and oxygen.';
+  if (cat === 'chat') return `${label}<div class="sampleChat"><p><b>${idn ? 'Kamu' : 'You'}:</b> ${q}</p><p><b>Agent:</b> ${a}</p></div>`;
+  if (cat === 'tts') {
+    const sentence = SAMPLE_PHRASE;
+    const bars = Array.from({ length: 28 }, (_, i) =>
+      `<i style="height:${6 + Math.round(14 * Math.abs(Math.sin(i * 1.7 + hue)))}px"></i>`).join('');
+    return `${label}<div class="sampleWave" aria-hidden="true">${bars}</div>
+      <p class="sampleText">“${esc(sentence)}”</p>
+      <p class="muted">${entryEngineReady(m)
+        ? (idn ? 'Tekan Play: kalimat ini di-generate langsung dengan suara model ini (bukan file statis).'
+               : 'Press Play: this sentence is generated live with this model voice (not a static file).')
+        : (idn ? 'Play belum bisa jalan: mesin suara model ini belum terpasang, walau modelnya sudah didownload. Suara Windows di atas punya Play sample yang jalan.'
+               : 'Play cannot run yet: this model voice engine is not bundled, even if downloaded. The Windows voices above have a working Play sample.')}</p>`;
+  }
+  if (cat === 't2i') return `${label}${sampleArt(hue)}
+    <p class="sampleText">${idn ? 'Prompt contoh: “gunung dan matahari terbit, gaya lukisan” → gambar seperti ilustrasi di atas.' : 'Sample prompt: “mountains at sunrise, painting style” → an image like the illustration above.'}</p>`;
+  if (cat === 'i2i') return `${label}<div class="samplePair">
+      <figure>${sampleArt(hue, true)}<figcaption>${idn ? 'Sebelum' : 'Before'}</figcaption></figure>
+      <span class="sampleArrow">→</span>
+      <figure>${sampleArt(hue)}<figcaption>${idn ? 'Sesudah' : 'After'}</figcaption></figure></div>
+    <p class="sampleText">${idn ? 'Contoh edit: “buat jadi berwarna cerah saat matahari terbit”.' : 'Sample edit: “make it bright sunrise colors”.'}</p>`;
+  if (cat === 't2v') return `${label}<div class="samplePoster">${sampleArt(hue)}
+      <span class="samplePlay">▶</span><span class="sampleDur">${idn ? 'contoh poster klip · 5 dtk' : 'sample clip poster · 5s'}</span></div>
+    <p class="sampleText">${idn ? 'Prompt contoh: “ombak pelan di pantai saat senja” → klip pendek.' : 'Sample prompt: “gentle waves on a beach at dusk” → a short clip.'}</p>`;
+  if (cat === 'i2t') return `${label}${sampleArt(hue)}
+    <p class="sampleText"><b>${idn ? 'Contoh hasil teks' : 'Sample text result'}:</b> ${idn
+      ? '“Ilustrasi pegunungan dengan matahari terbit dan lembah hijau di bawahnya.”'
+      : '“An illustration of mountains at sunrise with a green valley below.”'}</p>`;
+  if (cat === 'v2t' && /whisper/i.test(m.id + ' ' + (m.techName || '')))
+    return `${label}<p class="sampleText"><b>${idn ? 'Contoh transkrip' : 'Sample transcript'}:</b> ${
+      idn ? '“[00:00] Halo semuanya, hari ini kita akan membahas…”' : '“[00:00] Hello everyone, today we will talk about…”'}</p>
+      <p class="muted">${idn ? 'Mesin transkripsinya belum terpasang; Video to Text sekarang menjelaskan frame via vision.' : 'Its transcription engine is not bundled yet; Video to Text currently explains frames via vision.'}</p>`;
+  if (cat === 'v2t') return `${label}<div class="sampleFrames">${sampleArt(hue)}${sampleArt((hue + 40) % 360)}${sampleArt((hue + 80) % 360)}</div>
+    <p class="sampleText"><b>${idn ? 'Contoh hasil teks' : 'Sample text result'}:</b> ${idn
+      ? '“Video memperlihatkan pegunungan saat matahari terbit, lalu kamera bergerak ke lembah.” Audio tidak ditranskripsi.'
+      : '“The video shows mountains at sunrise, then the camera moves to the valley.” Audio is not transcribed.'}</p>`;
+  if (cat === 'omni') return `${label}<div class="sampleChips">
+      <span>Chat</span><span>${idn ? 'Baca gambar' : 'Read images'}</span><span>${idn ? 'Baca video (frame)' : 'Read video (frames)'}</span></div>
+    <div class="sampleChat"><p><b>${idn ? 'Kamu' : 'You'}:</b> ${q}</p><p><b>Agent:</b> ${a}</p></div>
+    ${sampleArt(hue)}
+    <p class="sampleText">${idn
+      ? 'Satu model yang sama juga bisa menjelaskan gambar/video di atas. Generate gambar/video dan suara keluar tetap butuh model/jalur lain.'
+      : 'The same model can also explain the image/video above. Image/video generation and speech output still need another model/path.'}</p>`;
+  return label;
 }
 function dlButtons(id, dst, dl, useBtn, idn) {
   if (dst) return (dst.paused
@@ -1023,28 +1498,63 @@ function chatCard(m, idn) {
     meta: `${fmtSize(m.size)} · RAM ${m.minRamGb} GB`,
     status: dlStatus(dst, dl, m.size, idn, isActive),
     barPct: dst ? Math.round(dst.done / m.size * 100) : undefined,
-    search: (m.name + ' chat ' + m.tier + ' ' + m.badge).toLowerCase(), cats: 'chat', tier: m.tier,
-    info: `${esc(m.badge)} — ${esc(m.note)}`,
+    search: (m.name + ' chat ' + m.tier + ' ' + m.badge).toLowerCase(), cats: 'chat', tag: m.tier,
+    info: `${esc(m.badge)} — ${esc(m.note)}<br><small>${esc(m.file)}</small>`,
+    sample: modelSampleHtml(m),
     buttons: dlButtons(m.id, dst, dl,
       `<button class="primary" data-dlact="use" data-id="${m.id}" ${isActive ? 'disabled' : ''}>${isActive ? t('active') : t('use')}</button>`, idn) });
 }
-function extraCard(m, idn) {
-  const dl = S.downloaded.find(d => d.file === m.file), dst = dlState[m.id];
-  const pairReady = !m.mmproj || S.downloaded.some(d => d.file === m.mmproj);
+function extraCard(m, idn, sectionCat) {
+  const dst = dlState[m.id];
+  const st = packageState(m);
+  const ready = entryEngineReady(m);
+  const total = entrySize(m);
   const myCats = [m.category, ...(m.also || [])].filter(c => CAT_KEYS.includes(c));
-  const isActive = [...myCats, 'i2t', 'v2t', 'chat']
+  const isActive = ready && st.complete && [...myCats, 'i2t', 'v2t', 'chat']
     .some(c => catSource(c) === 'local' && catLocalFile(c) === m.file);
-  const useBtn = m.mmproj
-    ? `<button class="primary" data-dlact="usevision" data-id="${m.id}" ${isActive || !pairReady ? 'disabled' : ''}>${isActive ? t('active') : (pairReady ? t('use') : (idn ? 'Download mmproj dulu' : 'Download mmproj first'))}</button>`
-    : (m.badge === 'Wajib pasangan' ? ''
-      : `<button class="primary" data-dlact="usecat" data-id="${m.id}" ${isActive ? 'disabled' : ''}>${isActive ? t('active') : t('use')}</button>`);
+  const status = dst
+    ? `${dst.paused ? (idn ? 'Dijeda' : 'Paused') : (idn ? 'Mendownload' : 'Downloading')} ${Math.round(dst.done / total * 100)}% · ${st.okCount}/${st.fileCount} ${idn ? 'file lengkap' : 'files complete'}`
+    : st.complete
+      ? (isActive ? t('active')
+        : ready ? `${t('downloaded')} · ${idn ? 'lengkap' : 'complete'} ${st.fileCount}/${st.fileCount} file`
+        : `${t('downloaded')} · ${idn ? 'lengkap, tapi belum bisa dipakai (mesin belum ada)' : 'complete, but cannot be used yet (engine not bundled)'}`)
+      : st.anyPresent
+        ? `${idn ? 'Sebagian ada' : 'Partially present'} ${st.okCount}/${st.fileCount} file — ${idn ? 'belum lengkap' : 'incomplete'}`
+        : t('notDl');
+  const useBtn = !st.complete ? ''
+    : !ready ? `<button class="primary" disabled title="${esc(idn ? m.engine : (m.engineEn || m.engine))}">${idn ? 'Belum bisa dipakai' : 'Cannot use yet'}</button>`
+    : `<button class="primary" data-dlact="${m.mmproj ? 'usevision' : 'usecat'}" data-id="${m.id}" ${isActive ? 'disabled' : ''}>${isActive ? t('active') : t('use')}</button>`;
+  const canPlay = ready && st.complete;
+  const sampleBtn = m.category === 'tts'
+    ? `<button data-dlact="ttssample" data-id="${m.id}" ${canPlay ? '' : 'disabled'}
+        title="${esc(canPlay ? (idn ? 'Generate langsung: “' + SAMPLE_PHRASE + '” dengan suara model ini' : 'Generate live: “' + SAMPLE_PHRASE + '” with this model voice')
+          : !st.complete ? (idn ? 'Download modelnya dulu sampai lengkap, lalu Play meng-generate kalimat sample dengan suara model ini.' : 'Download the complete model first; Play then generates the sample sentence with this model voice.')
+          : (idn ? 'Model sudah lengkap, tapi mesin suaranya belum terpasang — Play jujur nonaktif. Pakai Play sample Suara Windows di atas.' : 'Model is complete, but its voice engine is not bundled — Play stays honestly disabled. Use the Windows voice Play sample above.'))}">▶ ${idn ? 'Play sample' : 'Play sample'}</button>`
+    : '';
+  const buttons = dst
+    ? (dst.paused
+        ? `<button class="primary" data-dlact="start" data-id="${m.id}">${t('resume')}</button>`
+        : `<button data-dlact="pause" data-id="${m.id}">${t('pause')}</button>`)
+      + `<button data-dlact="cancel" data-id="${m.id}">${t('cancelDl')}</button>` + sampleBtn
+    : st.complete
+      ? useBtn + sampleBtn + `<button data-dlact="del" data-id="${m.id}">${t('del')}</button>`
+      : st.anyPresent
+        ? `<button class="primary" data-dlact="start" data-id="${m.id}">${idn ? 'Download sisanya' : 'Download the rest'}</button>`
+          + sampleBtn + `<button data-dlact="del" data-id="${m.id}">${t('del')}</button>`
+        : `<button class="primary" data-dlact="start" data-id="${m.id}">${t('download')}</button>` + sampleBtn;
+  const fileList = st.files.map(f =>
+    `<br><small>${f.ok ? '✓' : '○'} ${esc(f.file)} · ${fmtSize(f.size)}</small>`).join('');
   return modelCard({ id: m.id, name: m.name,
-    meta: `${fmtSize(m.size)} · RAM ${m.minRamGb} GB`,
-    status: dlStatus(dst, dl, m.size, idn, isActive),
-    barPct: dst ? Math.round(dst.done / m.size * 100) : undefined,
-    search: (m.name + ' ' + m.category + ' ' + (m.also || []).join(' ') + ' ' + m.badge).toLowerCase(), cats: [m.category, ...(m.also || [])].join(' '),
-    info: `${esc(m.badge)} — ${esc(idn ? m.note : (m.noteEn || m.note))}<br>${esc(idn ? m.engine : (m.engineEn || m.engine))}<br>${idn ? 'Lisensi' : 'License'}: ${esc(m.license)}`,
-    buttons: dlButtons(m.id, dst, dl, useBtn, idn) });
+    meta: `${fmtSize(total)} · RAM ${m.minRamGb} GB${st.fileCount > 1 ? ` · ${st.fileCount} file · ${idn ? 'satu paket' : 'one package'}` : ''}`,
+    status,
+    barPct: dst ? Math.round(dst.done / total * 100) : undefined,
+    search: (m.name + ' ' + (m.techName || '') + ' ' + m.category + ' ' + (m.also || []).join(' ') + ' ' + m.badge).toLowerCase(),
+    cats: [m.category, ...(m.also || [])].join(' '),
+    info: `${esc(m.badge)} — ${esc(idn ? m.note : (m.noteEn || m.note))}<br>${esc(idn ? m.engine : (m.engineEn || m.engine))}`
+      + (m.techName ? `<br><small>${esc(m.techName)}</small>` : '') + fileList
+      + `<br>${idn ? 'Lisensi' : 'License'}: ${esc(m.license)}`,
+    sample: modelSampleHtml(sectionCat ? { ...m, category: sectionCat } : m),
+    buttons });
 }
 // Pengaturan ringkas per kategori (cloud/suara yang jalan sekarang).
 function catSettingsHtml(cat, idn) {
@@ -1066,14 +1576,17 @@ function catSettingsHtml(cat, idn) {
   if (cat === 't2v') return `
     <div class="row"><div style="flex:1">${field(idn ? 'Durasi (detik)' : 'Duration (seconds)', `<select id="catDuration-${cat}">${['5','10'].map(o => `<option ${o === (S.settings.strings.media_video_duration || '5') ? 'selected' : ''}>${o}</option>`).join('')}</select>`)}</div>
     <div style="flex:1">${field(idn ? 'Rasio video' : 'Video ratio', ratioSel('catVidRatio-${cat}', S.settings.strings.media_video_ratio || '16:9'))}</div></div>
-    ${field(idn ? 'JSON tambahan fal (opsional)' : 'Extra fal JSON (optional)', `<input id="catFalExtra-${cat}" placeholder='{"negative_prompt":"blur"}' value="${esc(S.settings.strings.media_fal_extra || '')}">`)}
+    ${field(idn ? 'JSON tambahan provider video (opsional)' : 'Extra video provider JSON (optional)', `<input id="catFalExtra-${cat}" placeholder='{"negative_prompt":"blur"}' value="${esc(S.settings.strings.media_fal_extra || '')}">`)}
     ${cost}<div class="row">${useMode}${gallery}</div>`;
   if (cat === 'tts') return ttsAvailable() ? `
-    ${field(idn ? 'Suara' : 'Voice', `<select id="ttsVoice-${cat}"></select>`)}
+    ${field(idn ? 'Suara Windows (jalan sekarang) — nama manusiawi, Putar sample tiap suara' : 'Windows voices (work now) — human names, Play sample per voice', `<div id="ttsVoice-${cat}"></div>`)}
     ${field(idn ? 'Kecepatan' : 'Speed', `<div class="row"><input type="range" id="ttsRate-${cat}" min="0.5" max="2" step="0.1" style="flex:1" value="${esc(S.settings.strings.tts_rate || '1')}"><span id="ttsRateVal-${cat}" style="width:52px">${esc(S.settings.strings.tts_rate || '1')}x</span></div>`)}
     <div class="row"><button id="ttsTest-${cat}">${idn ? 'Tes suara' : 'Test voice'}</button><button id="ttsStop-${cat}">${idn ? 'Berhenti' : 'Stop'}</button>${useMode}</div>
-    <div class="row"><div style="flex:1">${field(idn ? 'Model TTS Cloud' : 'Cloud TTS model', `<input id="ttsCloudModel-${cat}" value="${esc(S.settings.strings.tts_cloud_model || 'tts-1')}">`)}</div>
-    <div style="flex:1">${field(idn ? 'Suara Cloud' : 'Cloud voice', `<input id="ttsCloudVoice-${cat}" value="${esc(S.settings.strings.tts_cloud_voice || 'alloy')}">`)}</div></div>`
+    ${(() => { const cp = providers().find(x => x.id === catCloudId('tts'));
+      return cp ? `<div class="row"><div style="flex:1">${field((idn ? 'Model TTS Cloud · ' : 'Cloud TTS model · ') + cp.name, `<input id="ttsCloudModel-${cat}" value="${esc(ttsModelVal(cp))}">`)}</div>
+    <div style="flex:1">${field(idn ? 'Suara Cloud (voice/voice ID)' : 'Cloud voice (voice/voice ID)', `<input id="ttsCloudVoice-${cat}" value="${esc(ttsVoiceVal(cp))}">`)}</div></div>
+    <p class="muted">${esc(provPreset(cp)?.[idn ? 'note' : 'noteEn'] || '')} ${idn ? 'Sample Cloud di pemilih Cloud meng-generate persis “' + SAMPLE_PHRASE + '” setelah konfirmasi kuota/biaya.' : 'The Cloud Sample in the picker generates exactly “' + SAMPLE_PHRASE + '” after cost/quota confirmation.'}</p>`
+      : `<p class="muted">${idn ? 'Belum ada provider TTS Cloud — tambah preset ElevenLabs/OpenAI/Gemini/Hugging Face di menu Provider.' : 'No Cloud TTS provider yet — add an ElevenLabs/OpenAI/Gemini/Hugging Face preset in Provider.'}</p>`; })()}`
     : `<p class="statusErr">${idn ? 'Text to Speech tidak tersedia di perangkat ini.' : 'Text to Speech is not available on this device.'}</p>`;
   if (cat === 'i2t') {
     const act = activeProv();
@@ -1104,34 +1617,36 @@ function renderModels() {
   const imported = S.downloaded.filter(d => !d.catalogId && (!d.category || d.category === 'chat'));
   const sections = MODEL_CATS.map(([cat, name]) => {
     const entries = catEntries(cat);
-    const dlCount = entries.filter(m => S.downloaded.some(d => d.file === m.file)).length;
+    // Jumlah terdownload lengkap; model Chat hasil impor ikut terhitung.
+    const extra = cat === 'chat' ? imported.length : 0;
+    const dlCount = entries.filter(m => packageState(m).complete).length + extra;
+    const totalCount = entries.length + extra;
     let cards = '';
     if (cat === 'chat') {
-      cards = CHAT_TIERS.map(tier => {
-        const list = entries.filter(m => m.tier === tier);
-        if (!list.length) return '';
-        return `<div data-tiersection="${tier}">
-          <button class="tierHead" data-tierhead="${tier}" aria-expanded="${openTiers.has(tier)}">
-            <span>${tier}</span><span class="catCount">${list.length}</span><span style="flex:1"></span>
-            <span class="catChevron ${openTiers.has(tier) ? 'open' : ''}">▾</span></button>
-          <div id="tierbody-${tier}" class="${openTiers.has(tier) ? '' : 'hidden'}">${list.map(m => chatCard(m, idn)).join('')}</div></div>`;
-      }).join('');
-      if (imported.length) cards += `<div class="tier">${idn ? 'Impor' : 'Imported'}</div>` + imported.map(d => {
+      // Langsung daftar model (urut Ringan -> Uncensored), tanpa lipatan
+      // subkategori; tier/Impor cukup label kecil di kartu.
+      const tierRank = m => { const i = CHAT_TIER_ORDER.indexOf(m.tier); return i < 0 ? CHAT_TIER_ORDER.length : i; };
+      cards = [...entries].sort((a, b) => tierRank(a) - tierRank(b)).map(m => chatCard(m, idn)).join('');
+      if (imported.length) cards += imported.map(d => {
         const isActive = catSource('chat') === 'local' && catLocalFile('chat') === d.file;
         return modelCard({ id: 'imp-' + d.file, name: d.name, meta: fmtSize(d.size),
-          status: isActive ? t('active') : t('downloaded'),
+          status: isActive ? t('active') : t('downloaded'), tag: idn ? 'Impor' : 'Imported',
           search: (d.name + ' chat impor import').toLowerCase(), cats: 'chat', info: '',
+          sample: modelSampleHtml({ id: d.file, name: d.name, category: 'chat' }),
           buttons: `<button class="primary" data-dlact="usefile" data-file="${esc(d.file)}" ${isActive ? 'disabled' : ''}>${isActive ? t('active') : t('use')}</button>
             <button data-dlact="delfile" data-file="${esc(d.file)}">${t('del')}</button>` });
       }).join('');
     } else {
-      cards = entries.map(m => extraCard(m, idn)).join('')
+      cards = entries.map(m => extraCard(m, idn, cat)).join('')
         || `<p class="muted">${idn ? 'Belum ada model offline untuk kategori ini.' : 'No offline model for this category yet.'}</p>`;
     }
     return `<div class="catSection" data-catsection="${cat}">
       <button class="catHead" data-cathead="${cat}" aria-expanded="${openCats.has(cat)}">
-        <span>${name}</span><span class="catCount">${dlCount}/${entries.length}</span><span style="flex:1"></span>
-        <span class="catChevron ${openCats.has(cat) ? 'open' : ''}">▾</span></button>
+        <span class="catIcon" aria-hidden="true">${MODEL_CAT_ICONS[cat] || ''}</span>
+        <span class="catHeadName">${name}</span>
+        <span class="catCount">${dlCount}/${totalCount} ${idn ? 'terdownload' : 'downloaded'}</span>
+        <span style="flex:1"></span>
+        <span class="catChevron ${openCats.has(cat) ? 'open' : ''}" aria-hidden="true">▾</span></button>
       <div id="catbody-${cat}" class="catBody ${openCats.has(cat) ? '' : 'hidden'}">
         ${CAT_KEYS.includes(cat) ? srcPickHtml(cat, true) : ''}${catSettingsHtml(cat, idn)}${cards}</div></div>`;
   }).join('');
@@ -1148,14 +1663,9 @@ function renderModels() {
     b.setAttribute('aria-expanded', String(open));
     b.querySelector('.catChevron').classList.toggle('open', open);
   });
-  document.querySelectorAll('[data-tierhead]').forEach(b => b.onclick = () => {
-    const tier = b.dataset.tierhead, open = !openTiers.has(tier);
-    open ? openTiers.add(tier) : openTiers.delete(tier);
-    $('tierbody-' + tier).classList.toggle('hidden', !open);
-    b.setAttribute('aria-expanded', String(open));
-    b.querySelector('.catChevron').classList.toggle('open', open);
-  });
   document.querySelectorAll('[data-info]').forEach(b => b.onclick = () => $('info-' + b.dataset.info).classList.toggle('hidden'));
+  document.querySelectorAll('[data-sample]').forEach(b => b.onclick = () => {
+    const box = $('sample-' + b.dataset.sample); if (box) box.classList.toggle('hidden'); });
   const applyFilter = () => {
     const q = modelQuery.trim().toLowerCase();
     const cards = [...document.querySelectorAll('[data-search]')];
@@ -1166,12 +1676,6 @@ function renderModels() {
       const any = cards.some(c => visible(c) && (c.dataset.cats || '').split(' ').includes(cat));
       sec.style.display = !q || any ? '' : 'none';
       $('catbody-' + cat).classList.toggle('hidden', q ? !any : !openCats.has(cat));
-    });
-    document.querySelectorAll('[data-tiersection]').forEach(sec => {
-      const tier = sec.dataset.tiersection;
-      const any = cards.some(c => visible(c) && c.dataset.tier === tier);
-      sec.style.display = !q || any ? '' : 'none';
-      $('tierbody-' + tier).classList.toggle('hidden', q ? !any : !openTiers.has(tier));
     });
   };
   $('catalogSearch').oninput = () => { modelQuery = $('catalogSearch').value; applyFilter(); };
@@ -1188,14 +1692,30 @@ function renderModels() {
       return;
     }
     if (!m) return;
+    if (act === 'ttssample') {
+      // Hanya jalan bila mesinnya benar-benar ada; selain itu tombol mati.
+      if (entryEngineReady(m) && packageState(m).complete) {
+        // Generate langsung dengan suara model ini, bukan file statis.
+        $('status').textContent = (idn ? 'Sample ' : 'Sample ') + m.name + ': “' + SAMPLE_PHRASE + '”';
+        try {
+          const r = await window.mz.ttsFile({ text: SAMPLE_PHRASE, source: 'local', category: 'tts',
+            localModel: m.file, rate: S.settings.strings.tts_rate || '1', lang: idn ? 'id-ID' : 'en-US' });
+          if (r.dataUrl) { mediaPreview[r.file] = r.dataUrl; new Audio(r.dataUrl).play(); }
+          S.media = r.media;
+        } catch (e) { $('status').textContent = 'Error: ' + e.message; }
+      }
+      return;
+    }
     if (act === 'start') {
       const free = (S.storage || {}).freeSize || 0;
-      if (free && free < m.size * 1.05) { $('catStat').className = 'statusErr';
+      const pkgSize = entrySize(m);
+      const missingBytes = packageState(m).files.filter(f => !f.ok).reduce((a, f) => a + f.size, 0);
+      if (free && free < missingBytes * 1.05) { $('catStat').className = 'statusErr';
         $('catStat').textContent = (idn ? 'Ruang disk tidak cukup untuk ' : 'Not enough disk space for ') + m.name + '.'; return; }
       if (S.totalRamGb && S.totalRamGb < m.minRamGb && !await askConfirm(idn
         ? `RAM ${S.totalRamGb} GB di bawah minimum ${m.minRamGb} GB untuk ${m.name}. Tetap download?`
         : `RAM ${S.totalRamGb} GB is below the ${m.minRamGb} GB minimum for ${m.name}. Download anyway?`)) return;
-      dlState[m.id] = { done: dlState[m.id]?.done || 0, paused: false };
+      dlState[m.id] = { done: dlState[m.id]?.done || packageState(m).files.filter(f => f.ok).reduce((a, f) => a + f.size, 0), size: pkgSize, paused: false };
       window.mz.downloadStart(m.id); openPanel('models');
     }
     if (act === 'pause') { if (dlState[m.id]) dlState[m.id].paused = true; window.mz.downloadPause(m.id); openPanel('models'); }
@@ -1214,7 +1734,8 @@ function renderModels() {
       openPanel('models');
     }
     if (act === 'del') { if (!await askConfirm((idn ? 'Hapus model ' : 'Delete model ') + m.name + '?')) return;
-      await window.mz.modelDelete(m.file); clearDeletedLocal(m.file);
+      const files = entryFiles(m).map(f => f.file);
+      await window.mz.modelDelete(files); clearDeletedLocal(files);
       refresh(); }
   });
   // Pengaturan per kategori (ID bersuffix kategori, aman dibuka bersamaan).
@@ -1254,30 +1775,34 @@ function renderModels() {
   });
   if ($('ttsVoice-tts')) {
     fillTtsVoices($('ttsVoice-tts'));
-    $('ttsVoice-tts').onchange = () => { S.settings.strings.tts_voice = $('ttsVoice-tts').value; persistSettings(); renderComposerMode(); };
     $('ttsRate-tts').oninput = () => { $('ttsRateVal-tts').textContent = $('ttsRate-tts').value + 'x'; };
     $('ttsRate-tts').onchange = () => { S.settings.strings.tts_rate = $('ttsRate-tts').value; persistSettings(); renderComposerMode(); };
-    $('ttsTest-tts').onclick = () => speakText(idn ? 'Halo, ini suara Text to Speech Mz Local Agent.' : 'Hello, this is the Mz Local Agent text to speech voice.');
+    $('ttsTest-tts').onclick = () => speakText(SAMPLE_PHRASE);
     $('ttsStop-tts').onclick = stopSpeak;
     if ($('ttsCloudModel-tts')) $('ttsCloudModel-tts').onchange = () => {
-      S.settings.strings.tts_cloud_model = $('ttsCloudModel-tts').value.trim() || 'tts-1';
+      const cp = providers().find(x => x.id === catCloudId('tts'));
+      if (cp) S.settings.strings['tts_model_' + provKind(cp)] = $('ttsCloudModel-tts').value.trim();
       persistSettings(); renderComposerMode(); };
     if ($('ttsCloudVoice-tts')) $('ttsCloudVoice-tts').onchange = () => {
-      S.settings.strings.tts_cloud_voice = $('ttsCloudVoice-tts').value.trim() || 'alloy';
+      const cp = providers().find(x => x.id === catCloudId('tts'));
+      if (cp) S.settings.strings['tts_voice_' + provKind(cp)] = $('ttsCloudVoice-tts').value.trim();
       persistSettings(); };
   }
 }
-function clearDeletedLocal(file) {
+function clearDeletedLocal(fileOrFiles) {
+  const files = Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];
   for (const cat of CAT_KEYS)
-    if (S.settings.strings['cat_local_' + cat] === file) delete S.settings.strings['cat_local_' + cat];
-  if (S.settings.strings.local_model === file) {
+    if (files.includes(S.settings.strings['cat_local_' + cat])) delete S.settings.strings['cat_local_' + cat];
+  if (files.includes(S.settings.strings.local_model)) {
     S.settings.strings.local_model = '';
     if (S.settings.ints.mode === 1) S.settings.ints.mode = 0;
   }
   persistSettings(); renderAll(); renderComposerMode();
 }
+// Masuk Kelola Model dari composer/pemilih: tetap semua kategori terlipat
+// (argumen kategori hanya konteks pemanggil, tidak membuka kategori itu).
 function openModelsCat(cat) {
-  openCats = new Set(cat ? [cat] : []); openTiers = new Set(); modelQuery = '';
+  resetModelFolds();
   openPanel('models');
 }
 
@@ -1297,7 +1822,7 @@ function ensurePresetProv(legacyIdx, model, activateChat = true) {
     const preset = (S.providerPresets || []).find(x => x.legacy === legacyIdx) || S.presets[legacyIdx];
     p = { id: 'legacy-' + legacyIdx, name: preset.name.replace(/ \(LAN PC\)$/, ''),
       base: S.settings.strings['base_' + legacyIdx] || preset.base, model: model || preset.model,
-      secret: 'apikey_' + legacyIdx };
+      secret: 'apikey_' + legacyIdx, kind: preset.kind, caps: preset.caps };
     S.settings.providers = [...providers(), p];
   }
   if (model) p.model = model;
@@ -1308,8 +1833,13 @@ function renderProviders() {
   const idn = lang === 'id';
   const list = providers(), act = activeProv();
   const imgP = imgProv();
+  const vidP = (S.videoProviders || []).find(x => x.id === (S.settings.strings.media_video_provider || 'fal'))
+    || (S.videoProviders || [])[0];
   const imgShared = providers().find(p => p.secret === imgP?.secret);
-  const falShared = imgP?.secret === 'fal_apikey';
+  const vidShared = providers().find(p => p.secret === vidP?.secret)
+    || (imgP?.secret === vidP?.secret ? { name: mediaProvName(imgP) } : null);
+  const capsLabel = p => provCaps(p).map(c => catName(c)).join(' · ');
+  const noteOf = x => x?.[idn ? 'note' : 'noteEn'] || x?.note || '';
   const d = provDraft; // isian form edit yang belum disimpan (anti hilang saat render ulang)
   const keyInput = (inputId, secret, label) => field(label + (S.hasKeys[secret] ? ` <span class="savedBadge">${idn ? 'tersimpan' : 'saved'}</span>` : ''),
     `<input id="${inputId}" type="password" autocomplete="off" placeholder="${S.hasKeys[secret] ? '••••••••' : 'API key'}">`);
@@ -1320,8 +1850,13 @@ function renderProviders() {
     <div class="keyRow"><label class="checkRow"><input type="checkbox" id="provShowKey"> ${idn ? 'Tampilkan' : 'Show'}</label>
       ${S.hasKeys[p.secret] ? `<button id="provDelKey" class="quietBtn">${idn ? 'Hapus key' : 'Delete key'}</button>` : ''}</div>
     ${field(idn ? 'Model default' : 'Default model', `<input id="provModel" value="${esc(d.model ?? p.model)}">`)}
-    <div class="row"><button id="provFetch">${idn ? 'Ambil daftar model' : 'Fetch models'}</button>
-      <button id="provTest">${idn ? 'Tes koneksi' : 'Test connection'}</button></div>
+    <p class="muted">${idn ? 'Mampu:' : 'Can do:'} ${esc(capsLabel(p))}. ${esc(noteOf(provPreset(p)))}
+      ${idn ? 'Nama bebas diganti; kemampuan mengikuti preset. API key milikmu, tersimpan aman, tidak ikut backup.'
+            : 'Rename freely; capabilities follow the preset. Your API key is stored safely and never included in backups.'}</p>
+    ${['fal','stability','replicate','pollinations'].includes(provKind(p))
+      ? `<p class="muted">${idn ? 'Provider media ini tidak punya daftar model yang bisa diambil di aplikasi — model/endpoint diisi manual (bagian Gambar & Video / Kelola Model).' : 'This media provider has no model list the app can fetch — set the model/endpoint manually (Image & Video / Manage Models).'}</p>`
+      : `<div class="row"><button id="provFetch">${idn ? 'Ambil daftar model' : 'Fetch models'}</button>
+      <button id="provTest">${idn ? 'Tes koneksi' : 'Test connection'}</button></div>`}
     <div id="modelList"></div>
     <p class="muted" id="provStat"></p>
     <div class="row"><button class="primary" id="provSave" style="flex:1">${t('save')}</button>
@@ -1331,8 +1866,8 @@ function renderProviders() {
     const isAct = catSource('chat') === 'cloud' && p.id === catCloudId('chat');
     return `<div class="provRow ${isAct ? 'on' : ''}">
       <div class="provMain"><b>${esc(p.name)}</b>${isAct ? ` <span class="savedBadge">${t('active')}</span>` : ''}
-        <small>${esc(p.model || '—')}${S.hasKeys[p.secret] ? ' · key ✓' : ''}</small></div>
-      <button data-provuse="${p.id}" ${isAct ? 'disabled' : ''}>${t('use')}</button>
+        <small>${esc(p.model || '—')}${S.hasKeys[p.secret] ? ' · key ✓' : ''} · ${esc(capsLabel(p))}</small></div>
+      ${provCaps(p).includes('chat') ? `<button data-provuse="${p.id}" ${isAct ? 'disabled' : ''}>${t('use')}</button>` : ''}
       <button data-provedit="${p.id}">${idn ? 'Edit' : 'Edit'}</button>
       <button data-provdel="${p.id}">${t('del')}</button>
     </div>${provEditId === p.id ? editForm(p) : ''}`;
@@ -1341,20 +1876,32 @@ function renderProviders() {
     <span>${title}</span><span style="flex:1"></span><span class="catChevron ${provExtra[key] ? 'open' : ''}" id="provChev-${key}">▾</span></button>`;
   const langBtn = (v, n) => `<button data-uilang="${v}" class="${(S.settings.strings.ui_language || 'auto') === v ? 'on' : ''}">${n}</button>`;
   openPanelHtml(t('settings'), `
+    <p class="muted" style="margin-top:0">${idn
+      ? 'Preset sesuai kemampuan tiap kategori; pemilih Cloud per kategori hanya menampilkan yang mampu. Nama bebas, API key milikmu sendiri (tidak ikut backup). Kuota/free tier terbatas dan bisa berbayar — tidak ada yang gratis tanpa batas; catatan tiap preset ada di form Edit.'
+      : 'Presets match each category; the Cloud picker per category only shows capable providers. Rename freely; your own API key (never in backups). Quotas/free tiers are limited and may cost money — nothing is unlimited free; see each preset note in Edit.'}</p>
     <div class="presetChips"><span class="muted">${idn ? 'Tambah' : 'Add'}:</span>
-      ${(S.providerPresets || []).map((p, i) => `<button data-addpreset="${i}">+ ${esc(p.name)}</button>`).join('')}</div>
+      ${(S.providerPresets || []).map((p, i) => `<button data-addpreset="${i}" title="${esc(noteOf(p))}">+ ${esc(p.name)}</button>`).join('')}</div>
     ${rows || `<p class="muted">${idn ? 'Belum ada provider — tambah dari preset di atas.' : 'No provider yet — add one from the presets above.'}</p>`}
     <div class="catSection">${extraHead('media', idn ? 'Gambar & Video' : 'Image & Video')}
       <div id="provExtra-media" class="catBody ${provExtra.media ? '' : 'hidden'}">
         ${field(idn ? 'Provider gambar' : 'Image provider', `<select id="mediaImgProvider">${(S.imageProviders || []).map(p =>
-          `<option value="${p.id}" ${p.id === (S.settings.strings.media_image_provider || 'openrouter') ? 'selected' : ''}>${p.name}</option>`).join('')}</select>`)}
+          `<option value="${p.id}" ${p.id === (S.settings.strings.media_image_provider || 'openrouter') ? 'selected' : ''}>${esc(mediaProvName(p))}</option>`).join('')}</select>`)}
         ${field(idn ? 'Model gambar' : 'Image model', `<input id="mediaImgModel" value="${esc(imgModelVal(imgP))}">`)}
         ${imgP?.id === 'custom' ? field('Base URL', `<input id="mediaImgBase" placeholder="https://…/v1" value="${esc(S.settings.strings.media_img_base_custom || '')}">`) : ''}
         ${imgShared
           ? `<p class="muted">${idn ? 'API key sama dengan provider' : 'Same API key as provider'} ${esc(imgShared.name)}.</p>`
-          : keyInput('mediaImgKey', imgP.secret, falShared ? 'API key fal.ai' : 'API key ' + esc(imgP?.name || ''))}
-        ${field('Endpoint video fal.ai', `<input id="mediaFalEndpoint" value="${esc(S.settings.strings.media_fal_endpoint || 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video')}">`)}
-        ${falShared || imgShared?.secret === 'fal_apikey' ? '' : keyInput('falkey', 'fal_apikey', 'API key fal.ai')}
+          : keyInput('mediaImgKey', imgP.secret, 'API key ' + esc(mediaProvName(imgP)))}
+        <p class="muted">${esc(noteOf(imgP))}</p>
+        ${field(idn ? 'Provider video (Text to Video)' : 'Video provider (Text to Video)', `<select id="mediaVidProvider">${(S.videoProviders || []).map(p =>
+          `<option value="${p.id}" ${p.id === vidP?.id ? 'selected' : ''}>${esc(mediaProvName(p))}</option>`).join('')}</select>`)}
+        ${field(idn ? 'Model / endpoint video' : 'Video model / endpoint', `<input id="mediaVidModel" value="${esc(vidP ? vidModelVal(vidP) : '')}">`)}
+        ${vidP?.id === 'custom' ? field(idn ? 'Endpoint video custom (POST JSON)' : 'Custom video endpoint (POST JSON)', `<input id="mediaVidBase" placeholder="https://…/generate" value="${esc(S.settings.strings.media_vid_base_custom || '')}">`) : ''}
+        ${vidP?.id === 'custom'
+          ? keyInput('mediaVidKey', vidP.secret, idn ? 'API key custom (opsional)' : 'Custom API key (optional)')
+          : vidShared
+            ? `<p class="muted">${idn ? 'API key sama dengan provider' : 'Same API key as provider'} ${esc(vidShared.name)}.</p>`
+            : keyInput('mediaVidKey', vidP.secret, 'API key ' + esc(mediaProvName(vidP)))}
+        <p class="muted">${esc(noteOf(vidP))}</p>
       </div></div>
     <div class="catSection">${extraHead('more', idn ? 'Lainnya' : 'More')}
       <div id="provExtra-more" class="catBody ${provExtra.more ? '' : 'hidden'}">
@@ -1371,15 +1918,18 @@ function renderProviders() {
   document.querySelectorAll('[data-addpreset]').forEach(b => b.onclick = () => {
     stashDraft();
     const preset = S.providerPresets[+b.dataset.addpreset];
-    let p = preset.legacy >= 0 ? providers().find(x => x.secret === 'apikey_' + preset.legacy) : null;
+    // Satu entri per preset (key bersama lintas kategori); Custom boleh banyak.
+    let p = preset.kind === 'custom' ? null
+      : providers().find(x => provKind(x) === preset.kind
+          || (preset.secret && x.secret === preset.secret));
     if (!p) {
       const id = newProvId();
       const sameName = providers().filter(x => x.name === preset.name).length;
       p = { id, name: sameName ? preset.name + ' ' + (sameName + 1) : preset.name,
-        base: preset.base, model: preset.model,
-        secret: preset.legacy >= 0 ? 'apikey_' + preset.legacy : 'provkey_' + id };
+        base: preset.base, model: preset.model, kind: preset.kind, caps: preset.caps,
+        secret: preset.secret || (preset.legacy >= 0 ? 'apikey_' + preset.legacy : 'provkey_' + id) };
       S.settings.providers = [...providers(), p];
-      if (!act) S.settings.strings.active_provider = p.id;
+      if (!act && (preset.caps || []).includes('chat')) S.settings.strings.active_provider = p.id;
       persistSettings(); renderAll();
     }
     provEditId = p.id; provDraft = {}; openPanel('settings');
@@ -1424,7 +1974,7 @@ function renderProviders() {
       provEditId = ''; provDraft = {};
       persistSettings(); renderAll(); openPanel('settings');
     };
-    $('provTest').onclick = async () => {
+    if ($('provTest')) $('provTest').onclick = async () => {
       const btn = $('provTest'); btn.disabled = true;
       $('provStat').className = 'muted'; $('provStat').textContent = idn ? 'Menghubungi…' : 'Contacting…';
       try {
@@ -1434,7 +1984,7 @@ function renderProviders() {
       } catch (e) { $('provStat').className = 'statusErr'; $('provStat').textContent = '✕ ' + e.message; }
       btn.disabled = false;
     };
-    $('provFetch').onclick = async () => {
+    if ($('provFetch')) $('provFetch').onclick = async () => {
       const btn = $('provFetch'); btn.disabled = true;
       $('modelList').innerHTML = '<p class="muted">' + (idn ? 'Mengambil daftar…' : 'Fetching…') + '</p>';
       try {
@@ -1466,7 +2016,12 @@ function renderProviders() {
       if ($('mediaImgProvider').value === 'openrouter') S.settings.strings.media_image_model = $('mediaImgModel').value.trim();
     }
     if ($('mediaImgBase')) S.settings.strings.media_img_base_custom = $('mediaImgBase').value.trim();
-    if ($('mediaFalEndpoint')) S.settings.strings.media_fal_endpoint = $('mediaFalEndpoint').value.trim();
+    if ($('mediaVidProvider')) {
+      S.settings.strings.media_video_provider = $('mediaVidProvider').value;
+      S.settings.strings['media_vid_model_' + $('mediaVidProvider').value] = $('mediaVidModel').value.trim();
+      if ($('mediaVidProvider').value === 'fal') S.settings.strings.media_fal_endpoint = $('mediaVidModel').value.trim();
+    }
+    if ($('mediaVidBase')) S.settings.strings.media_vid_base_custom = $('mediaVidBase').value.trim();
     if ($('system')) S.settings.strings.system = $('system').value;
     if ($('temp')) S.settings.strings.temperature = $('temp').value.trim() || '0.7';
     if ($('maxTokens')) S.settings.strings.max_tokens = String(Math.max(0, parseInt($('maxTokens').value, 10) || 0));
@@ -1480,10 +2035,19 @@ function renderProviders() {
     S.settings.strings.cat_cloud_i2i = $('mediaImgProvider').value;
     persistSettings(); renderComposerMode(); openPanel('settings');
   };
-  ['mediaImgModel','mediaImgBase','mediaFalEndpoint','system','temp','maxTokens'].forEach(idAttr => {
+  if ($('mediaVidProvider')) $('mediaVidProvider').onchange = () => {
+    stashDraft();
+    const prev = S.settings.strings.media_video_provider || 'fal';
+    S.settings.strings['media_vid_model_' + prev] = $('mediaVidModel').value.trim();
+    if (prev === 'fal') S.settings.strings.media_fal_endpoint = $('mediaVidModel').value.trim();
+    S.settings.strings.media_video_provider = $('mediaVidProvider').value;
+    S.settings.strings.cat_cloud_t2v = $('mediaVidProvider').value;
+    persistSettings(); renderComposerMode(); openPanel('settings');
+  };
+  ['mediaImgModel','mediaImgBase','mediaVidModel','mediaVidBase','system','temp','maxTokens'].forEach(idAttr => {
     if ($(idAttr)) $(idAttr).onchange = saveExtra;
   });
-  for (const [inputId, secret] of [['mediaImgKey', imgP?.secret], ['falkey', 'fal_apikey']])
+  for (const [inputId, secret] of [['mediaImgKey', imgP?.secret], ['mediaVidKey', vidP?.secret]])
     if ($(inputId) && secret) $(inputId).onchange = async () => {
       const v = $(inputId).value.trim(); if (!v) return;
       await window.mz.setSecret(secret, v); S.hasKeys[secret] = true;
@@ -1562,7 +2126,7 @@ function openPanel(kind, arg) {
       <div>Bima Aldyansyah — ${lang==='id'?'pembuat & pemilik':'creator & owner'}</div>
       <div>Muse (Meta AI) — ${lang==='id'?'kontributor / pengembang bersama':'contributor / co-developer'}</div>
       <h3>${lang==='id'?'Teknologi':'Technology'}</h3>
-      <p class="muted">llama.cpp (MIT) · model katalog dari pembuatnya via Hugging Face (Qwen/Alibaba, Llama/Meta, Gemma/Google, Phi/Microsoft, DeepSeek, Dolphin/Cognitive Computations, abliterated mradermacher, Muse-Glimmer 0bserverx) · OpenRouter · OpenAI · fal.ai · Stability AI · Replicate · Together AI · Ollama · LM Studio. Model dan layanan pihak ketiga milik pemiliknya masing-masing dan tunduk pada lisensi/ketentuan mereka; API key dan saldo milik pengguna.</p>
+      <p class="muted">llama.cpp (MIT) · model katalog dari pembuatnya via Hugging Face (Qwen/Alibaba, Llama/Meta, Gemma/Google, Phi/Microsoft, DeepSeek, Dolphin/Cognitive Computations, abliterated mradermacher, Muse-Glimmer 0bserverx) · OpenRouter · OpenAI · Google Gemini · Claude · ElevenLabs · Hugging Face · fal.ai · Stability AI · Replicate · Together AI · Pollinations · Ollama · LM Studio. Model dan layanan pihak ketiga milik pemiliknya masing-masing dan tunduk pada lisensi/ketentuan mereka; API key dan saldo milik pengguna.</p>
       <p class="muted">Lisensi MIT · com.mz.agent</p>`);
     document.querySelectorAll('[data-url]').forEach(a => a.onclick = () => window.mz.openExternal(a.dataset.url));
   }
@@ -1646,13 +2210,14 @@ $('newChat').onclick = newChat;
 $('search').oninput = renderSidebar;
 window.mz.on('chat-token', p => { streamText += p.token; const el = $('typing'); if (el) { el.textContent = streamText; $('messages').scrollTop = $('messages').scrollHeight; } });
 window.mz.on('download-progress', p => {
-  dlState[p.id] = { done: p.done, paused: p.paused };
+  dlState[p.id] = { done: p.done, size: p.size, paused: p.paused };
   const bar = $('dlbar-' + p.id), stat = $('dlstat-' + p.id);
   const pct = Math.round(p.done / p.size * 100);
   if (bar) bar.style.width = pct + '%';
-  if (stat) stat.textContent = p.paused ? `${lang==='id'?'Dijeda':'Paused'} ${pct}% (${fmtSize(p.done)} / ${fmtSize(p.size)})` : `${lang==='id'?'Mendownload':'Downloading'} ${pct}% (${fmtSize(p.done)} / ${fmtSize(p.size)}) · ${fmtSize(p.speed)}/s${p.eta ? ' · ETA ' + fmtEta(p.eta) : ''}`;
+  const fileInfo = p.fileCount > 1 ? ` · ${p.okCount || 0}/${p.fileCount} file` : '';
+  if (stat) stat.textContent = p.paused ? `${lang==='id'?'Dijeda':'Paused'} ${pct}% (${fmtSize(p.done)} / ${fmtSize(p.size)})${fileInfo}` : `${lang==='id'?'Mendownload':'Downloading'} ${pct}% (${fmtSize(p.done)} / ${fmtSize(p.size)})${fileInfo} · ${fmtSize(p.speed)}/s${p.eta ? ' · ETA ' + fmtEta(p.eta) : ''}`;
 });
-window.mz.on('download-done', async p => { delete dlState[p.id]; S = await window.mz.getState(); renderAll(); ensureCatFit(composerMode); renderComposerMode(); if (!$('panel').classList.contains('hidden')) openPanel('models'); });
+window.mz.on('download-done', async p => { delete dlState[p.id]; S = await window.mz.getState(); renderAll(); redirectEngineDeadLocals(); ensureCatFit(composerMode); renderComposerMode(); if (!$('panel').classList.contains('hidden')) openPanel('models'); });
 window.mz.on('download-error', p => { delete dlState[p.id]; $('status').textContent = p.error; if (!$('panel').classList.contains('hidden')) openPanel('models'); });
 window.mz.on('media-progress', p => {
   if (generatingKind !== 'media') return;
@@ -1674,6 +2239,7 @@ function applyLang() {
   applyLang();
   dlState = S.partials || {};
   activeId = S.convs.active_id || S.convs.conversations[0]?.id || '';
+  redirectEngineDeadLocals(); // model belum-jalan tersimpan aktif: alihkan + beri tahu
   ensureCatFit(composerMode); // model aktif tidak cocok Chat: ganti/tawarkan terlihat
   renderComposerMode(); renderAttach();
   if (!activeId) newChat(); else { renderAll(); focusInput(); }

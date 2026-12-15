@@ -43,7 +43,6 @@ header{display:flex;align-items:center;gap:12px;padding:12px 18px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .card{border:1px solid #232329;border-radius:13px;padding:14px;margin:0 0 10px;background:#131316}
 .card b{font-size:14.5px}.muted{color:#8b8b93;font-size:12.5px}
-.tier{color:#8b8b93;text-transform:uppercase;letter-spacing:.06em;font-size:11.5px;margin:18px 0 8px}
 .bar{height:5px;background:#232329;border-radius:3px;overflow:hidden;margin:8px 0}.bar i{display:block;height:100%;background:#1668dc}
 .seg{display:flex;gap:4px}.seg button.on{background:#1668dc;border-color:#1668dc;color:#fff}
 a{color:#6ea8fe;cursor:pointer;text-decoration:none}
@@ -196,18 +195,43 @@ body.sideCollapsed #sideNav button.navMain{background:none;border:none;font-weig
 body.sideCollapsed #sideNav button.navMain:hover{background:#232329}
 body.sideCollapsed #sideNav button.navMain.on{background:#2c2c33}
 
-/* Kelola Model + Provider ringkas — kategori collapsible, kartu minimal */
-.catSection{border:1px solid #232329;border-radius:14px;margin:0 0 8px;background:#101013;overflow:hidden}
-.catHead{display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:none;
-  padding:13px 15px;color:#ececf1;font-weight:600;font-size:14px;border-radius:0}
-.catHead:hover{background:#16161a}
-.catCount{color:#8b8b93;font-size:12px;font-weight:400}
-.catChevron{color:#8b8b93;transition:transform .18s ease}
+/* Kelola Model + Provider ringkas — kategori collapsible, kartu minimal.
+   Baris kategori = kartu outline halus yang jelas beda dari latar panel
+   (#101013): latar sedikit lebih terang + border lebih tegas.
+   Aksen tiap kategori redup/desaturasi setara terang (ikon + outline +
+   titik label jumlah) — beda warna tapi harmonis UI hitam elegan,
+   tidak neon/mencolok. */
+.catSection{--cat-accent:#9a9aa3;border:1px solid color-mix(in srgb,var(--cat-accent) 32%,#2e2e35);
+  border-radius:14px;margin:0 0 8px;background:#151519;overflow:hidden}
+.catSection[data-catsection="chat"]{--cat-accent:#8fa6bf} /* biru slate redup */
+.catSection[data-catsection="omni"]{--cat-accent:#a79bc2} /* lavender redup */
+.catSection[data-catsection="tts"]{--cat-accent:#87b3a2} /* sage/teal redup */
+.catSection[data-catsection="t2v"]{--cat-accent:#bf97a3} /* rose debu */
+.catSection[data-catsection="t2i"]{--cat-accent:#bfa87e} /* emas redup */
+.catSection[data-catsection="i2i"]{--cat-accent:#84aeb8} /* cyan abu redup */
+.catSection[data-catsection="i2t"]{--cat-accent:#9ab184} /* hijau daun redup */
+.catSection[data-catsection="v2t"]{--cat-accent:#bd927e} /* terakota redup */
+.catSection:hover{border-color:color-mix(in srgb,var(--cat-accent) 55%,#3a3a41)}
+.catHead{display:flex;align-items:center;gap:11px;width:100%;text-align:left;background:none;border:none;
+  padding:12px 14px;color:#ececf1;font-weight:600;font-size:14px;border-radius:0}
+.catHead:hover{background:#1a1a1f}
+.catHead:focus-visible{outline:2px solid #3b82f6;outline-offset:-2px}
+.catIcon{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:10px;
+  background:color-mix(in srgb,var(--cat-accent,#9a9aa3) 12%,#1d1d22);
+  border:1px solid color-mix(in srgb,var(--cat-accent,#9a9aa3) 38%,#2c2c33);
+  color:var(--cat-accent,#d6d6de)}
+.catIcon svg{width:19px;height:19px}
+.catHeadName{white-space:nowrap}
+.catCount{flex:none;display:inline-flex;align-items:center;gap:6px;color:#9a9aa3;
+  font-size:11.5px;font-weight:400;white-space:nowrap;
+  border:1px solid #2c2c33;border-radius:999px;padding:1px 8px;background:#101013}
+.catCount::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;
+  background:var(--cat-accent,#9a9aa3)}
+.catChevron{flex:none;color:#9a9aa3;font-size:15px;line-height:1;transition:transform .18s ease}
 .catChevron.open{transform:rotate(180deg)}
-.catBody{padding:2px 14px 14px}
-.tierHead{display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:none;
-  padding:10px 2px;color:#b9b9c2;font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
-.tierHead:hover{background:none;color:#fff}
+.catBody{padding:12px 14px 14px;border-top:1px solid #26262c;background:#101013}
+.modelTag{flex:none;color:#9a9aa3;font-size:10.5px;font-weight:600;letter-spacing:.04em;
+  text-transform:uppercase;border:1px solid #2c2c33;border-radius:999px;padding:1px 7px;white-space:nowrap}
 .modelMeta{margin:8px 2px 12px}
 .modelCard{padding:11px 13px;margin:0 0 8px}
 .modelTop{display:flex;align-items:center;gap:8px}
@@ -256,6 +280,11 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#3b82f6}
 .srcBadge{flex:none;color:#8b8b93;font-size:10.5px;border:1px solid #3a3a41;
   border-radius:999px;padding:1px 7px;white-space:nowrap}
 .srcBadge.warn{color:#e8c07d;border-color:#4a3d24}
+.srcRowWrap{display:flex;gap:6px;align-items:stretch;margin:0 0 6px}
+.srcRowWrap .srcRow{flex:1;min-width:0;margin:0}
+.srcSample{flex:none;font-size:11.5px;padding:0 10px;border:1px solid #2e2e35;border-radius:10px;
+  background:#101014;color:#c9c9d1;cursor:pointer;white-space:nowrap}
+.srcSample:hover{border-color:#ececf1;color:#fff}
 .srcGo{justify-content:center;color:#b9b9c2;font-size:12.5px;border-style:dashed}
 .srcGo:hover{color:#fff}
 .srcEmpty{margin:2px 4px}
@@ -274,3 +303,35 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:#3b82f6}
 #fitBar button:hover{background:#1b1b1f;color:#fff}
 #fitBar button.fitUse{background:#fff;border-color:#fff;color:#111;font-weight:600}
 #fitBar button.fitUse:hover{background:#e4e4ea;color:#111}
+
+/* Contoh/sample model + daftar suara manusiawi: ringkas, tidak memenuhi layar */
+.sampleBtn{background:none;border:1px solid #2a2a30;border-radius:999px;color:#b9b9c2;
+  font-size:12px;padding:3px 10px;margin-right:6px;white-space:nowrap}
+.sampleBtn:hover{background:#1b1b1f;color:#fff}
+.sampleBox{color:#cfcfd8;font-size:12.5px;background:#0d0d10;border:1px solid #1e1e22;
+  border-radius:10px;padding:9px 11px;margin:8px 0}
+.sampleLabel{color:#8a8a94;font-size:11px;margin-bottom:7px}
+.sampleArt{width:100%;max-width:320px;height:auto;border-radius:8px;display:block}
+.sampleText{margin:7px 0 0;line-height:1.45}
+.sampleChat p{margin:3px 0;line-height:1.45}
+.sampleWave{display:flex;align-items:center;gap:2px;height:24px;margin:4px 0}
+.sampleWave i{display:block;width:3px;background:#ececf1;border-radius:2px;opacity:.75}
+.samplePair{display:flex;align-items:center;gap:8px}
+.samplePair figure{margin:0;flex:1;min-width:0}
+.samplePair figcaption{color:#8a8a94;font-size:11px;text-align:center;margin-top:3px}
+.sampleArrow{color:#8a8a94}
+.samplePoster{position:relative;max-width:320px}
+.samplePlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  color:#fff;font-size:26px;text-shadow:0 1px 8px rgba(0,0,0,.7)}
+.sampleDur{position:absolute;right:8px;bottom:7px;background:rgba(0,0,0,.65);color:#fff;
+  font-size:11px;border-radius:6px;padding:2px 7px}
+.sampleFrames{display:flex;gap:6px}
+.sampleFrames .sampleArt{flex:1;min-width:0}
+.sampleChips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:7px}
+.sampleChips span{border:1px solid #2a2a30;border-radius:999px;padding:2px 9px;font-size:11.5px;color:#cfcfd8}
+.voiceList{max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
+.voiceRow{display:flex;align-items:center;gap:8px;border:1px solid #232329;border-radius:10px;padding:7px 10px}
+.voiceRow.on{border-color:#ececf1;background:#1d1d22}
+.voiceMain{flex:1;min-width:0;display:flex;flex-direction:column}
+.voiceMain small{color:#8a8a94;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.voiceRow button{white-space:nowrap;font-size:12px;padding:5px 10px}
