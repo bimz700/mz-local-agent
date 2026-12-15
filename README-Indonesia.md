@@ -266,10 +266,10 @@ HP dan PC harus tersambung ke **WiFi yang sama**.
    `ollama pull llama3.2`
 2. Supaya bisa diakses dari HP (bukan cuma dari PC sendiri), jalankan Ollama dengan
    host terbuka:
-   - Windows: tutup Ollama dari system tray, buka PowerShell:
+   - Di PC: tutup Ollama yang berjalan di latar, lalu buka terminal:
      `$env:OLLAMA_HOST="0.0.0.0"; ollama serve`
-   - Linux/macOS: `OLLAMA_HOST=0.0.0.0 ollama serve`
-3. Cari IP PC di jaringan rumah: Windows `ipconfig`, Linux/macOS `ip a` / `ifconfig`.
+   - Atau: `OLLAMA_HOST=0.0.0.0 ollama serve`
+3. Cari IP PC di jaringan rumah dari pengaturan jaringan PC (mis. perintah `ipconfig` atau `ip a` / `ifconfig`).
    Contoh hasilnya `192.168.1.10`.
 4. Izinkan Ollama lewat firewall PC bila diminta (port `11434`).
 5. Di aplikasi: **Pengaturan** → provider **Ollama (LAN PC)** →
