@@ -3,7 +3,7 @@
   "version": "1.7.1",
   "description": "Mz Local Agent \u2014 desktop AI chat: cloud, local server, and offline local models (llama.cpp). By Bima Aldyansyah.",
   "main": "src/main.js",
-  "author": "Bima Aldyansyah",
+  "author": "Bimz",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
@@ -57,7 +57,8 @@
         "id_ID",
         "en_US"
       ],
-      "language": "1033"
+      "language": "1033",
+      "publisherName": "Bimz"
     }
   }
 }
