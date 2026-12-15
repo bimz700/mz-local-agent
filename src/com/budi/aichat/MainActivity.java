@@ -36,7 +36,6 @@ import android.text.TextWatcher;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.MotionEvent;
-import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.view.View;
 import android.view.ViewGroup;
@@ -170,7 +169,6 @@ public class MainActivity extends Activity {
     // v1.6 keyboard: pinned = user sedang di dekat bawah daftar chat,
     // jadi keyboard/pesan baru boleh menggeser daftar ke pesan terakhir.
     private boolean chatPinnedToBottom = true;
-    private int imeBottomPx = 0;
     private EditText input;
     private FrameLayout sendBtn;
     private LineIconView sendIcon;
@@ -318,6 +316,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        unstickOverlays();
         AgentService.appForeground = true;
         AgentService.foregroundConversationId = activeConversationId;
         AgentService.recoverStaleTasks(this);
@@ -699,6 +698,7 @@ public class MainActivity extends Activity {
     }
 
     private void fadeIn(View v) {
+        v.animate().cancel();
         v.setAlpha(0f);
         v.setVisibility(View.VISIBLE);
         v.animate().alpha(1f).setDuration(160).start();
@@ -706,6 +706,7 @@ public class MainActivity extends Activity {
 
     private void fadeOut(View v) {
         if (v.getVisibility() != View.VISIBLE) return;
+        v.animate().cancel();
         v.animate().alpha(0f).setDuration(130)
                 .withEndAction(() -> { v.setVisibility(View.GONE); v.setAlpha(1f); })
                 .start();
@@ -744,12 +745,24 @@ public class MainActivity extends Activity {
         e.setTextSize(14);
         e.setBackground(roundedStroke(C_SURFACE2, 12, C_BORDER));
         e.setPadding(dp(14), dp(12), dp(14), dp(12));
-        if (password) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        else if (multiline) {
-            e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        // inputType WAJIB eksplisit untuk semua field. Field polos tanpa
+        // setInputType = TYPE_NULL: keyboard OEM (Infinix/XOS) tampil
+        // tapi tidak meng-commit ketikan (terbukti: Base URL/Nama model
+        // tidak bisa diketik, API key yang password bisa).
+        if (password) {
+            e.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            e.setSingleLine(true);
+        } else if (multiline) {
+            e.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
             e.setMinLines(2);
             e.setMaxLines(5);
             e.setGravity(Gravity.TOP);
+        } else {
+            e.setInputType(InputType.TYPE_CLASS_TEXT);
+            e.setSingleLine(true);
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -929,10 +942,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         ilp.setMargins(0, 0, dp(6), 0);
         input.setLayoutParams(ilp);
-        input.setOnFocusChangeListener((v, hasFocus) -> {
-            if (hasFocus) scrollToBottomIfPinned();
-        });
-        input.setOnClickListener(v -> scrollToBottomIfPinned());
+        // Composer = EditText polos persis perilaku v1.5 (terbukti bisa
+        // ketik di HP user): tanpa listener sentuh/klik/fokus tambahan,
+        // tanpa showSoftInput/restartInput manual, tanpa clearFocus.
+        // Ketuk -> fokus standar Android -> IME terhubung -> ketik masuk.
         composer.addView(input);
         sendBtn = iconButton(LineIconView.ARROW_UP, C_ACCENT, Color.WHITE);
         sendIcon = (LineIconView) sendBtn.getTag();
@@ -963,60 +976,7 @@ public class MainActivity extends Activity {
         attachMenuOverlay = buildAttachMenu();
         rootFrame.addView(attachMenuOverlay);
 
-        installKeyboardInsets(rootFrame);
         setContentView(rootFrame);
-        // Field panel yang baru fokus digeser agar terlihat di atas keyboard.
-        getWindow().getDecorView().getViewTreeObserver()
-                .addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
-                    if (newFocus instanceof EditText && newFocus != input) {
-                        ensureFocusedFieldVisible();
-                    }
-                });
-    }
-
-    /**
-     * v1.6: tangani inset keyboard secara eksplisit di API 30+.
-     * decorFitsSystemWindows=false + padding root sebesar inset IME
-     * (terbesar dari navigation bar) membuat composer selalu tepat di
-     * atas keyboard dan area chat menyusut, tanpa dobel dengan
-     * adjustResize di manifest. API 26-29 tetap mengandalkan
-     * adjustResize + listener layout daftar chat.
-     */
-    private void installKeyboardInsets(FrameLayout root) {
-        if (Build.VERSION.SDK_INT < 30) return;
-        getWindow().setDecorFitsSystemWindows(false);
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets sys = insets.getInsets(
-                    WindowInsets.Type.systemBars());
-            android.graphics.Insets ime = insets.getInsets(
-                    WindowInsets.Type.ime());
-            boolean wasVisible = KeyboardLayoutLogic.imeVisible(imeBottomPx, dp(40));
-            boolean nowVisible = KeyboardLayoutLogic.imeVisible(ime.bottom, dp(40));
-            imeBottomPx = ime.bottom;
-            int bottom = KeyboardLayoutLogic.bottomPadding(ime.bottom, sys.bottom);
-            if (v.getPaddingLeft() != sys.left || v.getPaddingTop() != sys.top
-                    || v.getPaddingRight() != sys.right
-                    || v.getPaddingBottom() != bottom) {
-                v.setPadding(sys.left, sys.top, sys.right, bottom);
-            }
-            if (wasVisible != nowVisible) {
-                scrollToBottomIfPinned();
-                ensureFocusedFieldVisible();
-            }
-            return WindowInsets.CONSUMED;
-        });
-    }
-
-    /** Geser field panel yang fokus agar tidak tertutup keyboard. */
-    private void ensureFocusedFieldVisible() {
-        View focus = getCurrentFocus();
-        if (!(focus instanceof EditText) || focus == input) return;
-        focus.postDelayed(() -> {
-            if (focus.isShown() && focus.getWidth() > 0) {
-                focus.requestRectangleOnScreen(new Rect(0, 0,
-                        focus.getWidth(), focus.getHeight()), false);
-            }
-        }, 280);
     }
 
     /** Status/meter di atas composer: sembunyi bila kosong. */
@@ -1059,29 +1019,13 @@ public class MainActivity extends Activity {
     }
 
     private void hideKeyboard() {
+        // Hanya sembunyikan IME; jangan clearFocus (jalur fokus standar
+        // Android yang mengatur perpindahan fokus antar-field).
         View focus = getCurrentFocus();
-        if (focus != null) focus.clearFocus();
         InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         if (imm != null && focus != null) {
             imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
         }
-    }
-
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (ev.getAction() == MotionEvent.ACTION_DOWN) {
-            View focus = getCurrentFocus();
-            if (focus instanceof EditText) {
-                int[] loc = new int[2];
-                focus.getLocationOnScreen(loc);
-                float x = ev.getRawX(), y = ev.getRawY();
-                if (x < loc[0] || x > loc[0] + focus.getWidth()
-                        || y < loc[1] || y > loc[1] + focus.getHeight()) {
-                    hideKeyboard();
-                }
-            }
-        }
-        return super.dispatchTouchEvent(ev);
     }
 
     private void showPanel(View panel) {
@@ -1093,12 +1037,36 @@ public class MainActivity extends Activity {
     }
 
     private void hidePanelsInstant() {
-        if (settingsPanel != null) settingsPanel.setVisibility(View.GONE);
-        if (localPanel != null) localPanel.setVisibility(View.GONE);
-        if (agentPanel != null) agentPanel.setVisibility(View.GONE);
-        if (mediaPanel != null) mediaPanel.setVisibility(View.GONE);
-        if (creditPanel != null) creditPanel.setVisibility(View.GONE);
-        if (backupPanel != null) backupPanel.setVisibility(View.GONE);
+        resetOverlay(settingsPanel);
+        resetOverlay(localPanel);
+        resetOverlay(agentPanel);
+        resetOverlay(mediaPanel);
+        resetOverlay(creditPanel);
+        resetOverlay(backupPanel);
+    }
+
+    /** Overlay benar-benar hilang: animasi dibatalkan, alpha dipulihkan. */
+    private void resetOverlay(View v) {
+        if (v == null) return;
+        v.animate().cancel();
+        v.setAlpha(1f);
+        v.setVisibility(View.GONE);
+    }
+
+    /**
+     * Jaring pengaman v1.7: overlay transparan yang macet VISIBLE
+     * (animasi terputus) akan memblokir semua sentuhan ke composer.
+     * Saat kembali ke aplikasi, overlay nyaris tak terlihat dipaksa
+     * hilang.
+     */
+    private void unstickOverlays() {
+        View[] overlays = {settingsPanel, localPanel, agentPanel, mediaPanel,
+                creditPanel, backupPanel, drawerOverlay, attachMenuOverlay};
+        for (View v : overlays) {
+            if (v != null && v.getVisibility() == View.VISIBLE && v.getAlpha() < 0.05f) {
+                resetOverlay(v);
+            }
+        }
     }
 
     private void hidePanels() {
@@ -1469,9 +1437,6 @@ public class MainActivity extends Activity {
         // Padding bawah lega agar field terakhir bisa digeser ke atas keyboard.
         content.setPadding(dp(16), dp(4), dp(16), dp(56));
         sv.addView(content);
-        sv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
-            if ((b - t) != (ob - ot)) ensureFocusedFieldVisible();
-        });
         return sv;
     }
 
@@ -1622,7 +1587,10 @@ public class MainActivity extends Activity {
         }
         head.addView(label("Mz Local Agent", 20, C_TEXT, true));
         head.addView(caption("Versi " + appVersion()));
-        head.addView(label("Dibuat oleh Bima Aldyansyah", 15, C_TEXT, true));
+        head.addView(label("Dibuat oleh Bima Aldyansyah bersama Muse (Meta AI)",
+                15, C_TEXT, true));
+        head.addView(caption("Kontributor: Bima Aldyansyah (pembuat/pemilik) dan "
+                + "Muse (Meta AI) (kontributor/pengembang bersama)."));
         head.addView(caption("Aplikasi chat AI semua mode: cloud, local offline di HP, "
                 + "agent siaga di background, dan media gambar/video."));
 
@@ -1770,7 +1738,7 @@ public class MainActivity extends Activity {
 
         behaviorCard.addView(fieldLabel("Temperature (0–2, default 0.7)"));
         tempField = field("0.7", false, false);
-        tempField.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        // Temperature teks standar; validasi angka manual saat simpan.
         behaviorCard.addView(tempField);
 
         Button saveBtn = button("Simpan pengaturan", C_ACCENT, Color.WHITE);
@@ -2481,6 +2449,10 @@ public class MainActivity extends Activity {
         bubble.setTextSize(15);
         bubble.setLineSpacing(0, 1.22f);
         bubble.setTextIsSelectable(true);
+        // Bubble tidak boleh mengambil fokus IME dari composer
+        // (percakapan lama penuh bubble selectable; chat baru tidak).
+        bubble.setFocusable(false);
+        bubble.setFocusableInTouchMode(false);
         bubble.setBackground(user ? rounded(C_USER, 18) : rounded(C_AI, 18));
         bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
         int maxW = (int) (getResources().getDisplayMetrics().widthPixels
@@ -4311,7 +4283,7 @@ public class MainActivity extends Activity {
         mediaImageSection = new LinearLayout(this);
         mediaImageSection.setOrientation(LinearLayout.VERTICAL);
         c.addView(mediaImageSection);
-        mediaImageSection.addView(sectionTitle("Gambar — OpenRouter"));
+        mediaImageSection.addView(sectionTitle("Gambar"));
         LinearLayout imageCard = card();
         mediaImageSection.addView(imageCard);
         imageCard.addView(fieldLabel("Model gambar OpenRouter"));
