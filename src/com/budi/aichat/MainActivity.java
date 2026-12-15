@@ -10,6 +10,8 @@ import android.content.pm.PackageManager;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -18,6 +20,7 @@ import android.graphics.Outline;
 import android.graphics.Rect;
 import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.Switch;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -27,7 +30,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Environment;
 import android.os.PowerManager;
+import android.media.MediaMetadataRetriever;
 import android.provider.MediaStore;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.Editable;
@@ -49,6 +56,7 @@ import android.widget.LinearLayout;
 import android.widget.MediaController;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -73,12 +81,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * AI Chat Semua Mode v0.6 — multi-percakapan + UI hitam elegan
- * Mode 1: Cloud/LAN (OpenAI-compatible: OpenRouter, OpenAI, Groq, DeepSeek,
- *         Together, Custom, Ollama LAN, LM Studio LAN)
+ * Mode 1: Cloud/LAN per kemampuan kategori (OpenRouter, Gemini, Claude,
+ *         OpenAI, ElevenLabs, Hugging Face, fal.ai, Replicate, Stability,
+ *         Together, Groq, DeepSeek, Ollama/LM Studio LAN, Custom)
  * Mode 2: Local Offline (llama.cpp + model GGUF di HP, tanpa internet)
  * Plus: download model background + agent local siaga background,
  * lampiran file (edit dengan diff+backup) & gambar (vision cloud),
- * panel Media cloud: generate/edit gambar (OpenRouter) + video (fal.ai).
+ * kategori composer memakai provider cloud yang mampu kategori itu.
  * v0.5: redesign UI hitam elegan — layar chat bersih, menu drawer,
  * panel sebagai overlay yang bisa hilang, composer pill + menu lampiran
  * melayang (Kamera/Foto/Video/File).
@@ -100,39 +109,21 @@ public class MainActivity extends Activity {
     private static final int C_DANGER = Color.parseColor("#FF6B61");
     private static final int C_DANGER_BG = Color.parseColor("#3A2326");
 
-    // ---------- preset provider ----------
-    private static final String[] PRESET_NAMES = {
-            "OpenRouter", "OpenAI", "Groq", "DeepSeek", "Together AI",
-            "Ollama (LAN PC)", "LM Studio (LAN PC)", "Custom"
-    };
-    private static final String[] PRESET_BASE = {
-            "https://openrouter.ai/api/v1",
-            "https://api.openai.com/v1",
-            "https://api.groq.com/openai/v1",
-            "https://api.deepseek.com/v1",
-            "https://api.together.xyz/v1",
-            "http://192.168.1.10:11434/v1",
-            "http://192.168.1.10:1234/v1",
-            ""
-    };
-    private static final String[] PRESET_MODEL = {
-            "openai/gpt-4o-mini", "gpt-4o-mini", "llama-3.3-70b-versatile",
-            "deepseek-chat", "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-            "llama3.2", "", ""
-    };
-    private static final boolean[] PRESET_NEEDS_KEY = {
-            true, true, true, true, true, false, false, false
-    };
+    // Preset provider bawaan ada di ProviderStore (ditambah sekali klik
+    // dari menu Provider); daftar provider user bebas nama/isi.
+
+    // Sample per kategori: ModelSampleLogic.samplePromptForCategory
+    // (kalimat TTS hanya untuk Text to Speech, local & cloud).
 
     private static final int REQ_IMPORT = 42;
     private static final int REQ_ATTACH_FILE = 43;
     private static final int REQ_ATTACH_IMAGE = 44;
     private static final int REQ_SAVE_NEW_FILE = 45;
-    private static final int REQ_MEDIA_SOURCE_IMAGE = 46;
     private static final int REQ_CAMERA = 47;
     private static final int REQ_ATTACH_VIDEO = 48;
     private static final int REQ_EXPORT_BACKUP = 49;
     private static final int REQ_IMPORT_BACKUP = 50;
+    private static final int REQ_VIDEO_TO_TEXT = 51;
 
     // ---------- state ----------
     private SharedPreferences prefs;
@@ -151,7 +142,9 @@ public class MainActivity extends Activity {
     private final Handler pollHandler = new Handler(Looper.getMainLooper());
     private TextView pendingAiBubble = null;
     private boolean initializing = true;
-    private int currentPreset = 0;
+    private final List<ProviderStore.Provider> providers = new ArrayList<>();
+    private String activeProviderId = null;
+    private boolean providersLoaded = false;
 
     // ---------- view ----------
     private int currentMode = 0; // 0 = Cloud/LAN, 1 = Local Offline
@@ -176,17 +169,17 @@ public class MainActivity extends Activity {
     private View settingsPanel;
     private View localPanel;
     private View agentPanel;
-    private View mediaPanel;
     private View creditPanel;
     private View backupPanel;
     private TextView backupSummary;
-    private Spinner presetSpinner;
-    private EditText baseField, keyField, modelField, systemField, tempField;
+    private LinearLayout providerListBox;
+    private EditText systemField, tempField;
     private TextView localStatus;
     private LinearLayout catalogBox;
     private final java.util.Map<String, TextView> catalogStatusViews = new java.util.HashMap<>();
     private final java.util.Map<String, Button> catalogDownloadBtns = new java.util.HashMap<>();
     private final java.util.Map<String, Button> catalogUseBtns = new java.util.HashMap<>();
+    private final java.util.Map<String, Button> catalogPlayBtns = new java.util.HashMap<>();
     private final java.util.Map<String, Button> catalogDeleteBtns = new java.util.HashMap<>();
     private ProgressBar downloadProgress;
     private TextView downloadText;
@@ -225,10 +218,8 @@ public class MainActivity extends Activity {
     private Uri pendingOriginalUri;
     private boolean editInFlight = false;
 
-    // panel media
-    private int mediaModePos = 0; // 0 generate, 1 edit, 2 video
-    private Button[] mediaModeBtns;
-    private EditText mediaPromptField;
+    // Pengaturan Gambar & Video (di menu Provider; generate hanya
+    // lewat kategori composer, tidak ada panel media terpisah).
     private EditText mediaImageModelField;
     private Spinner mediaAspectSpinner;
     private EditText falKeyField;
@@ -237,27 +228,45 @@ public class MainActivity extends Activity {
     private Spinner falAspectSpinner;
     private EditText falExtraJsonField;
     private CheckBox mediaCostCheck;
-    private TextView mediaStatus;
-    private ImageView mediaResultImage;
-    private TextView mediaSourceLabel;
-    private TextView mediaTabDesc;
-    private LinearLayout mediaSourceBox;
-    private LinearLayout mediaImageSection;
-    private LinearLayout mediaVideoSection;
-    private Button mediaGenBtn;
-    private ImageView mediaSourceThumb;
     private TextView agentModeDesc;
-    private TextView localAnswerDesc;
-    private LinearLayout mediaGalleryBox;
-    private String mediaSourceDataUrl;
-    private String mediaSourceName;
+    private String mediaSourceDataUrl; // gambar sumber image-to-video (opsional)
     private File lastMediaFile;
     private volatile boolean mediaBusy = false;
+
+    // kategori model v1.8: meta dinamis + kontrol TTS + prompt video-to-text
+    private TextView catT2iMeta, catI2iMeta, catT2vMeta, catI2tMeta, catTtsMeta, catV2tMeta;
+    private LinearLayout ttsVoiceList;
+    private Button ttsVoiceToggleBtn;
+    private boolean ttsVoiceExpanded = false;
+    private Button ttsCatalogToggleBtn;
+    private LinearLayout ttsCatalogBox;
+    private boolean ttsCatalogExpanded = false;
+    private Button sampleBtn;
+    private final List<Voice> ttsVoices = new ArrayList<>();
+    private TextView ttsRateLabel, ttsPitchLabel, ttsStatus;
+    private EditText videoTextPromptField;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private boolean ttsInitStarted = false;
+    private Button speakingBtn;
+    private String speakingUtteranceId;
+    private int ttsSeq = 0;
+    private String composerCategory = "Chat";
+    private FrameLayout categoryChip;
+    private LineIconView categoryChipIcon;
+    private View categorySheetOverlay;
+    private LinearLayout categorySheet;
+    private LinearLayout categoryGridBox;
+    private String pendingVideoPrompt = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("aichat", MODE_PRIVATE);
+        // Migrasi: pilihan model yang mesinnya belum bisa jalan
+        // (mis. Piper terlanjur aktif) dialihkan ke jalur berfungsi.
+        List<String> migrated =
+                AppState.sanitizeUnavailableCategorySources(this);
         LocalEngine.init(this);
         // Proses mati di tengah chat local (force-stop/dibunuh sistem):
         // tandai terputus agar jelas saat kembali, bukan diam.
@@ -266,6 +275,7 @@ public class MainActivity extends Activity {
         buildUi();
         initConversations();
         loadSettingsIntoUi();
+        setComposerCategory(prefs.getString("composer_category", "Chat"));
         refreshLocalStatus();
         initializing = false;
         renderActiveConversation();
@@ -289,8 +299,16 @@ public class MainActivity extends Activity {
         if (MediaService.hasActiveJob(this)) {
             try { MediaService.start(this); } catch (Exception ignored) {}
         }
-        refreshMediaUi();
         handleResumeIntent(getIntent());
+        if (!migrated.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (String msg : migrated) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(msg);
+            }
+            Toast.makeText(this, sb.toString(), Toast.LENGTH_LONG).show();
+            refreshCategoryModelRows();
+        }
     }
 
     @Override
@@ -323,6 +341,7 @@ public class MainActivity extends Activity {
         startPolling();
         syncLocalGeneratingState();
         checkLocalTaskState();
+        checkVideoJobResult();
         refreshDownloadUi();
         refreshAgentUi();
         refreshChatIfChanged(false);
@@ -832,7 +851,10 @@ public class MainActivity extends Activity {
         modeChip.setEllipsize(android.text.TextUtils.TruncateAt.END);
         modeChip.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.58));
         modeChip.setGravity(Gravity.CENTER);
-        modeChip.setOnClickListener(v -> showModePicker());
+        modeChip.setOnClickListener(v -> {
+            if ("Chat".equals(composerCategory)) showModePicker();
+            else showCategoryModelPicker(composerCategory);
+        });
         topBar.addView(modeChip);
         View sp2 = new View(this);
         topBar.addView(sp2, new LinearLayout.LayoutParams(0, 1, 1f));
@@ -932,6 +954,23 @@ public class MainActivity extends Activity {
         plusBtn.setContentDescription("Lampiran");
         plusBtn.setOnClickListener(v -> toggleAttachMenu());
         composer.addView(plusBtn);
+        // Ikon kategori aktif saja di sebelah + (tanpa tulisan);
+        // nama kategori hanya di grid pemilih.
+        categoryChip = new FrameLayout(this);
+        categoryChip.setBackground(roundedStroke(C_SURFACE, 999, C_BORDER));
+        categoryChip.setClickable(true);
+        categoryChip.setFocusable(true);
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                dp(48), dp(48));
+        chipLp.setMargins(0, 0, dp(2), 0);
+        categoryChip.setLayoutParams(chipLp);
+        categoryChipIcon = new LineIconView(this,
+                LineIconView.CHAT_BUBBLE, C_TEXT);
+        categoryChip.addView(categoryChipIcon,
+                new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        categoryChip.setContentDescription("Kategori: Chat");
+        categoryChip.setOnClickListener(v -> showCategoryPicker());
+        composer.addView(categoryChip);
         input = field("Tulis pesan…", false, true);
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setMinLines(1);
@@ -952,7 +991,7 @@ public class MainActivity extends Activity {
         sendBtn.setContentDescription("Kirim");
         sendBtn.setOnClickListener(v -> {
             if (generating) stopGenerating();
-            else sendMessage();
+            else onComposerSend();
         });
         composer.addView(sendBtn);
         root.addView(composer);
@@ -964,8 +1003,6 @@ public class MainActivity extends Activity {
         rootFrame.addView(localPanel);
         agentPanel = overlayPanel(buildAgentPanel());
         rootFrame.addView(agentPanel);
-        mediaPanel = overlayPanel(buildMediaPanel());
-        rootFrame.addView(mediaPanel);
         creditPanel = overlayPanel(buildCreditPanel());
         rootFrame.addView(creditPanel);
         backupPanel = overlayPanel(buildBackupPanel());
@@ -1040,7 +1077,6 @@ public class MainActivity extends Activity {
         resetOverlay(settingsPanel);
         resetOverlay(localPanel);
         resetOverlay(agentPanel);
-        resetOverlay(mediaPanel);
         resetOverlay(creditPanel);
         resetOverlay(backupPanel);
     }
@@ -1060,8 +1096,9 @@ public class MainActivity extends Activity {
      * hilang.
      */
     private void unstickOverlays() {
-        View[] overlays = {settingsPanel, localPanel, agentPanel, mediaPanel,
-                creditPanel, backupPanel, drawerOverlay, attachMenuOverlay};
+        View[] overlays = {settingsPanel, localPanel, agentPanel,
+                creditPanel, backupPanel, drawerOverlay, attachMenuOverlay,
+                categorySheetOverlay};
         for (View v : overlays) {
             if (v != null && v.getVisibility() == View.VISIBLE && v.getAlpha() < 0.05f) {
                 resetOverlay(v);
@@ -1074,7 +1111,6 @@ public class MainActivity extends Activity {
         if (settingsPanel != null) fadeOut(settingsPanel);
         if (localPanel != null) fadeOut(localPanel);
         if (agentPanel != null) fadeOut(agentPanel);
-        if (mediaPanel != null) fadeOut(mediaPanel);
         if (creditPanel != null) fadeOut(creditPanel);
         if (backupPanel != null) fadeOut(backupPanel);
     }
@@ -1083,7 +1119,6 @@ public class MainActivity extends Activity {
         return (settingsPanel != null && settingsPanel.getVisibility() == View.VISIBLE)
                 || (localPanel != null && localPanel.getVisibility() == View.VISIBLE)
                 || (agentPanel != null && agentPanel.getVisibility() == View.VISIBLE)
-                || (mediaPanel != null && mediaPanel.getVisibility() == View.VISIBLE)
                 || (creditPanel != null && creditPanel.getVisibility() == View.VISIBLE)
                 || (backupPanel != null && backupPanel.getVisibility() == View.VISIBLE);
     }
@@ -1141,17 +1176,18 @@ public class MainActivity extends Activity {
         sheet.addView(drawerStatus);
 
         sheet.addView(menuRow(LineIconView.EDIT, "Chat baru", () -> { closeDrawer(); startNewChat(); }));
-        sheet.addView(menuRow(LineIconView.SLIDERS, "Pengaturan Provider", () -> {
-            closeDrawer(); showPanel(settingsPanel);
+        sheet.addView(menuRow(LineIconView.SLIDERS, "Provider", () -> {
+            closeDrawer(); refreshProviderList(); showPanel(settingsPanel);
         }));
         sheet.addView(menuRow(LineIconView.CHIP, "Model Local", () -> {
-            closeDrawer(); showPanel(localPanel); refreshLocalStatus(); refreshDownloadUi();
-        }));
-        sheet.addView(menuRow(LineIconView.IMAGE, "Media", () -> {
-            closeDrawer(); showPanel(mediaPanel); refreshMediaUi();
+            closeDrawer(); showPanel(localPanel); refreshSectionDefaults();
+            refreshLocalStatus(); refreshDownloadUi(); ensureTts();
         }));
         sheet.addView(menuRow(LineIconView.AGENT, "Agent Siaga", () -> {
             closeDrawer(); showPanel(agentPanel); refreshAgentUi();
+        }));
+        sheet.addView(menuRow(LineIconView.IMAGE, "Galeri", () -> {
+            closeDrawer(); showGalleryDialog();
         }));
         sheet.addView(menuRow(LineIconView.FILE, "Backup", () -> {
             closeDrawer(); showPanel(backupPanel); refreshBackupSummary();
@@ -1227,10 +1263,12 @@ public class MainActivity extends Activity {
     private void refreshDrawerStatus() {
         if (drawerStatus == null) return;
         StringBuilder sb = new StringBuilder();
-        sb.append(currentMode == 1 ? "Local Offline" : PRESET_NAMES[currentPreset]);
+        ProviderStore.Provider ap = activeProvider();
+        sb.append(currentMode == 1 ? "Local Offline"
+                : ap == null ? "Belum ada provider" : ap.name);
         String model = currentMode == 1
                 ? (currentModelFile().exists() ? currentModelFile().getName() : "model belum ada")
-                : (modelField == null ? "" : modelField.getText().toString().trim());
+                : (ap == null ? "" : ap.model);
         if (!model.isEmpty()) sb.append("\n").append(model);
         String dl = prefs.getString("dl_state", "idle");
         if ("downloading".equals(dl) || "waiting_wifi".equals(dl)) {
@@ -1267,7 +1305,7 @@ public class MainActivity extends Activity {
         overlay.addView(menu, mlp);
 
         menu.addView(attachRowItem(LineIconView.CAMERA, "Kamera", () -> { hideAttachMenu(); takePhoto(); }));
-        menu.addView(attachRowItem(LineIconView.IMAGE, "Foto", () -> { hideAttachMenu(); pickAttachImage(false); }));
+        menu.addView(attachRowItem(LineIconView.IMAGE, "Foto", () -> { hideAttachMenu(); pickAttachImage(); }));
         menu.addView(attachRowItem(LineIconView.VIDEO, "Video", () -> { hideAttachMenu(); pickAttachVideo(); }));
         menu.addView(attachRowItem(LineIconView.FILE, "File", () -> { hideAttachMenu(); pickAttachFile(); }));
         return overlay;
@@ -1306,38 +1344,59 @@ public class MainActivity extends Activity {
         if (attachMenuOverlay != null) fadeOut(attachMenuOverlay);
     }
 
-    // ---- Ganti mode cepat dari chip ----
+    // ---- Ganti mode/provider cepat dari chip ----
     /**
-     * Pemilih mode: grup Cloud / LAN (provider aktif) dan grup Local
-     * Offline berisi SEMUA model GGUF yang sudah terdownload/terimpor
-     * (nama katalog + ukuran), bukan hanya model aktif. Ketuk model
-     * local langsung mengaktifkannya + mode Local. Daftar bisa scroll
-     * (konten dialog dibatasi tinggi + ScrollView).
+     * Pemilih mode: daftar provider user (ketuk = provider aktif +
+     * mode Cloud/LAN, memakai Base URL/key/model provider itu) dan
+     * grup Local Offline berisi semua model GGUF terdownload/terimpor.
      */
     private void showModePicker() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         final CustomDialog[] holder = new CustomDialog[1];
 
-        box.addView(modePickerSection("Cloud / LAN"));
-        String cloudModel = modelField == null ? ""
-                : modelField.getText().toString().trim();
-        box.addView(modePickerRow(PRESET_NAMES[currentPreset],
-                cloudModel.isEmpty() ? "Provider aktif" : cloudModel,
-                currentMode == 0, () -> {
-                    if (holder[0] != null) holder[0].dismiss();
-                    setMode(0);
-                }));
+        box.addView(modePickerSection("Provider"));
+        boolean anyChatProvider = false;
+        for (ProviderStore.Provider prov : providers) {
+            if (prov.can("Chat")) anyChatProvider = true;
+        }
+        if (!anyChatProvider) {
+            box.addView(modePickerRow("Belum ada provider", "Ketuk untuk menambah",
+                    false, () -> {
+                        if (holder[0] != null) holder[0].dismiss();
+                        refreshProviderList();
+                        showPanel(settingsPanel);
+                    }));
+        } else {
+            for (ProviderStore.Provider prov : providers) {
+                if (!prov.can("Chat")) continue;
+                boolean selected = currentMode == 0
+                        && prov.id.equals(activeProviderId);
+                box.addView(modePickerRow(prov.name,
+                        prov.model.isEmpty() ? prov.base : prov.model,
+                        selected, () -> {
+                            if (holder[0] != null) holder[0].dismiss();
+                            setActiveProvider(prov.id);
+                            setMode(0);
+                        }));
+            }
+            box.addView(modePickerRow("Kelola provider", "", false, () -> {
+                if (holder[0] != null) holder[0].dismiss();
+                refreshProviderList();
+                showPanel(settingsPanel);
+            }));
+        }
 
         box.addView(modePickerSection("Local Offline"));
         List<AppState.LocalModel> models = AppState.downloadedLocalModels(modelsDir());
         String activeFile = prefs.getString("local_model", AppState.MODEL_FILE);
         if (models.isEmpty()) {
             box.addView(modePickerRow(
-                    "Belum ada model local — download di Model Local",
-                    "Ketuk untuk membuka katalog model", false, () -> {
+                    "Belum ada model local",
+                    "Ketuk untuk download di Model Local", false, () -> {
                         if (holder[0] != null) holder[0].dismiss();
                         showPanel(localPanel);
+                        refreshSectionDefaults();
                         refreshLocalStatus();
                         refreshDownloadUi();
                     }));
@@ -1368,7 +1427,6 @@ public class MainActivity extends Activity {
         holder[0] = dialog()
                 .setTitle("Pilih mode")
                 .setView(box)
-                .setNeutralButton("Pengaturan…", (d, w) -> showPanel(settingsPanel))
                 .setNegativeButton("Batal", null)
                 .show();
     }
@@ -1404,20 +1462,160 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    /**
+     * Baris pemilih yang tidak bisa dipilih (model mesin belum bisa
+     * jalan): redup, tanpa titik pilihan, ketuk hanya penjelasan.
+     */
+    private View modePickerRowDisabled(String title, String subtitle,
+                                       String explanation) {
+        LinearLayout r = row();
+        r.setMinimumHeight(dp(52));
+        r.setPadding(dp(4), dp(6), dp(4), dp(6));
+        r.setAlpha(0.45f);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        texts.addView(label(title, 15, C_TEXT, false));
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = label(subtitle, 12, C_MUTED, false);
+            sub.setPadding(0, dp(2), 0, 0);
+            texts.addView(sub);
+        }
+        r.addView(texts);
+        r.setOnClickListener(v -> Toast.makeText(this,
+                I18n.tr(this, explanation), Toast.LENGTH_LONG).show());
+        return r;
+    }
+
     private void setMode(int mode) {
         currentMode = mode;
         prefs.edit().putInt("mode", mode).apply();
         updateStatusForMode();
+        refreshProviderList();
         if (mode == 1) refreshLocalStatus();
+        ProviderStore.Provider ap = activeProvider();
         Toast.makeText(this, mode == 1
-                ? "Mode Local Offline — jalan di HP, tanpa internet"
-                : "Mode Cloud / LAN — " + PRESET_NAMES[currentPreset],
+                ? "Local Offline"
+                : ap == null ? "Belum ada provider" : ap.name,
                 Toast.LENGTH_SHORT).show();
+    }
+
+    /** Provider aktif Chat: selalu yang mampu Chat. */
+    private ProviderStore.Provider activeProvider() {
+        ProviderStore.Provider p = ProviderStore.find(providers, activeProviderId);
+        if (p != null && p.can("Chat")) return p;
+        for (ProviderStore.Provider prov : providers) {
+            if (prov.can("Chat")) return prov;
+        }
+        return null;
+    }
+
+    private ProviderStore.Provider firstCapableProvider(String category) {
+        for (ProviderStore.Provider prov : providers) {
+            if (prov.can(category)) return prov;
+        }
+        return null;
+    }
+
+    /**
+     * Provider cloud terpilih untuk kategori ini. Pilihan tersimpan
+     * yang providernya hilang/tidak mampu kategori ini tidak dipakai;
+     * fallback-nya provider mampu pertama (atau aktif bila mampu).
+     */
+    private ProviderStore.Provider categoryProvider(String category) {
+        String source = categorySource(category);
+        if (source.startsWith("cloud:") && source.length() > 6
+                && !"fal".equals(source.substring(6))) {
+            ProviderStore.Provider p = ProviderStore.find(
+                    providers, source.substring(6));
+            if (p != null && p.can(category)) return p;
+            return null;
+        }
+        if ("Chat".equals(category)) return activeProvider();
+        ProviderStore.Provider ap = activeProvider();
+        if (ap != null && ap.can(category)
+                && !prefs.contains(CategoryLogic.categorySourceKey(category))) {
+            return ap;
+        }
+        return firstCapableProvider(category);
+    }
+
+    private boolean providerKeyEmpty(ProviderStore.Provider p) {
+        return p != null && p.needsKey()
+                && ProviderStore.key(this, p).isEmpty();
+    }
+
+    /** Subtitle jujur provider di pemilih: model + status key/kuota. */
+    private String providerSubtitle(ProviderStore.Provider p, String category) {
+        String model = p.modelFor(category);
+        StringBuilder sb = new StringBuilder();
+        if (!model.isEmpty()) sb.append(model);
+        if (providerKeyEmpty(p)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("API key belum diisi, ketuk untuk isi");
+        } else {
+            String quota = ProviderCatalog.quotaNote(p.kind);
+            if (!quota.isEmpty()) {
+                if (sb.length() > 0) sb.append(" · ");
+                int dot = quota.indexOf(". ");
+                sb.append(dot > 0 ? quota.substring(0, dot + 1) : quota);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Buang pilihan cloud kategori yang providernya hilang/tidak mampu. */
+    private void sanitizeCategoryCloudSources() {
+        SharedPreferences.Editor e = prefs.edit();
+        boolean changed = false;
+        String[] cats = {"Chat", AppState.CAT_TTS, AppState.CAT_T2V,
+                AppState.CAT_T2I, AppState.CAT_I2I, AppState.CAT_I2T,
+                AppState.CAT_V2T};
+        for (String cat : cats) {
+            String key = CategoryLogic.categorySourceKey(cat);
+            String source = prefs.getString(key, "");
+            if (!source.startsWith("cloud:") || source.length() <= 6) continue;
+            String id = source.substring(6);
+            if ("fal".equals(id)) {
+                ProviderStore.Provider fal =
+                        ProviderStore.findByKind(providers, "fal");
+                if (fal != null) {
+                    e.putString(key, "cloud:" + fal.id);
+                    changed = true;
+                }
+                continue;
+            }
+            ProviderStore.Provider p = ProviderStore.find(providers, id);
+            if (p == null || !p.can(cat)) {
+                if (AppState.CAT_TTS.equals(cat)) {
+                    e.putString(key, "local:device");
+                } else {
+                    e.remove(key);
+                }
+                changed = true;
+            }
+        }
+        if (changed) e.apply();
+    }
+
+    private void setActiveProvider(String id) {
+        ProviderStore.Provider p = ProviderStore.find(providers, id);
+        if (p != null && !p.can("Chat")) return;
+        activeProviderId = id;
+        ProviderStore.save(this, providers, activeProviderId);
+        if (currentMode == 0) syncChatCategorySource();
+        updateStatusForMode();
+        refreshProviderList();
+        refreshCategoryUi();
     }
 
     @Override
     public void onBackPressed() {
-        if (attachMenuOverlay != null
+        if (categorySheetOverlay != null
+                && categorySheetOverlay.getVisibility() == View.VISIBLE) {
+            hideCategoryPicker();
+        } else if (attachMenuOverlay != null
                 && attachMenuOverlay.getVisibility() == View.VISIBLE) {
             hideAttachMenu();
         } else if (drawerOverlay != null
@@ -1544,8 +1742,8 @@ public class MainActivity extends Activity {
                 + "atau cara lain).\n"
                 + "3. Install Mz Local Agent di device baru.\n"
                 + "4. Di device baru: Backup, lalu Impor backup, pilih file zip tadi.\n"
-                + "5. Isi ulang API key di Pengaturan Provider "
-                + "(dan key fal.ai di Media bila dipakai)."));
+                + "5. Isi ulang API key di menu Provider "
+                + "(dan key fal.ai bila dipakai)."));
         refreshBackupSummary();
         return panelScroll(c);
     }
@@ -1664,194 +1862,905 @@ public class MainActivity extends Activity {
         return panelScroll(c);
     }
 
+    // ================= menu Provider =================
+    // Daftar provider sederhana: tambah (preset sekali klik / custom),
+    // edit, hapus. Provider aktif dipilih dari chip mode di chat;
+    // ketuk baris di sini juga mengaktifkannya. Teks seminimal mungkin.
+    private boolean providerAdvancedOpen = false;
+    private boolean providerMediaOpen = false;
+    private LinearLayout providerMediaBox;
+    private TextView providerMediaToggle;
+    private LinearLayout providerAdvancedBox;
+    private TextView providerAdvancedToggle;
+
     private View buildSettingsPanel() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.addView(heading("Pengaturan Provider"));
-        c.addView(caption("Cloud / LAN — OpenRouter, provider lain, atau Ollama/LM Studio di PC."));
-        LinearLayout langCard = card();
-        c.addView(langCard);
-        langCard.addView(fieldLabel("Bahasa"));
-        langCard.addView(caption("Bahasa UI mengikuti region HP secara otomatis, atau pilih manual."));
+        c.addView(heading("Provider"));
+        providerListBox = new LinearLayout(this);
+        providerListBox.setOrientation(LinearLayout.VERTICAL);
+        c.addView(providerListBox);
+        Button addBtn = button("+ Tambah provider", C_ACCENT, Color.WHITE);
+        addBtn.setOnClickListener(v -> showAddProvider());
+        c.addView(fullWidth(addBtn));
+
+        // Gambar & Video: pengaturan generate dari kategori composer.
+        // Satu tempat untuk model gambar (tanpa field dobel).
+        LinearLayout mediaCard = card();
+        c.addView(mediaCard);
+        LinearLayout mediaHeader = row();
+        mediaHeader.setMinimumHeight(dp(52));
+        TextView mediaTitle = label("Gambar & Video", 15, C_TEXT, true);
+        mediaTitle.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mediaHeader.addView(mediaTitle);
+        providerMediaToggle = label("Tampilkan", 13, C_MUTED, false);
+        mediaHeader.addView(providerMediaToggle);
+        mediaHeader.setOnClickListener(v -> {
+            providerMediaOpen = !providerMediaOpen;
+            refreshProviderMedia();
+        });
+        mediaCard.addView(mediaHeader);
+        providerMediaBox = new LinearLayout(this);
+        providerMediaBox.setOrientation(LinearLayout.VERTICAL);
+        providerMediaBox.setVisibility(View.GONE);
+        mediaCard.addView(providerMediaBox);
+        providerMediaBox.addView(caption(
+                "Provider + model tiap kategori dipilih di pemilih model "
+                + "kategori (Cloud/Local) dan diedit di daftar provider "
+                + "di atas. Di sini hanya rasio, durasi, dan konfirmasi biaya."));
+        // Field legacy tetap dibuat (tidak ditampilkan) untuk migrasi
+        // pengaturan fal/OpenRouter lama ke daftar provider.
+        mediaImageModelField = field(MediaApi.DEFAULT_IMAGE_MODEL, false, false);
+        mediaImageModelField.setText(prefs.getString("media_image_model",
+                MediaApi.DEFAULT_IMAGE_MODEL));
+        falKeyField = field("key_id:key_secret", true, false);
+        falKeyField.setText(CryptoStore.decrypt(prefs.getString("fal_apikey", "")));
+        falEndpointField = field(MediaApi.DEFAULT_FAL_ENDPOINT, false, false);
+        falEndpointField.setText(prefs.getString("media_fal_endpoint",
+                MediaApi.DEFAULT_FAL_ENDPOINT));
+        falExtraJsonField = field("", false, false);
+        falExtraJsonField.setText(prefs.getString("media_fal_extra", ""));
+        providerMediaBox.addView(fieldLabel("Rasio gambar"));
+        mediaAspectSpinner = spinner(new String[]{"1:1", "16:9", "9:16", "4:3", "3:4"});
+        setSpinnerValue(mediaAspectSpinner,
+                prefs.getString("media_aspect", "1:1"));
+        providerMediaBox.addView(mediaAspectSpinner);
+        LinearLayout falRow = row();
+        LinearLayout durCol = new LinearLayout(this);
+        durCol.setOrientation(LinearLayout.VERTICAL);
+        durCol.addView(fieldLabel("Durasi video (detik)"));
+        falDurationSpinner = spinner(new String[]{"5", "10"});
+        setSpinnerValue(falDurationSpinner,
+                prefs.getString("media_fal_duration", "5"));
+        durCol.addView(falDurationSpinner);
+        falRow.addView(durCol);
+        LinearLayout ratioCol = new LinearLayout(this);
+        ratioCol.setOrientation(LinearLayout.VERTICAL);
+        ratioCol.addView(fieldLabel("Rasio video"));
+        falAspectSpinner = spinner(new String[]{"16:9", "9:16", "1:1"});
+        setSpinnerValue(falAspectSpinner,
+                prefs.getString("media_fal_aspect", "16:9"));
+        ratioCol.addView(falAspectSpinner);
+        falRow.addView(ratioCol);
+        equalRow(falRow);
+        providerMediaBox.addView(falRow);
+        mediaCostCheck = checkBox("Konfirmasi biaya sebelum generate");
+        mediaCostCheck.setChecked(prefs.getBoolean("media_cost_confirm", true));
+        mediaCostCheck.setOnCheckedChangeListener((b, checked) ->
+                prefs.edit().putBoolean("media_cost_confirm", checked).apply());
+        providerMediaBox.addView(mediaCostCheck);
+        Button mediaSaveBtn = button("Simpan", C_SURFACE2, C_TEXT);
+        mediaSaveBtn.setOnClickListener(v -> {
+            saveMediaSettings();
+            Toast.makeText(this, I18n.tr(this, "Tersimpan"),
+                    Toast.LENGTH_SHORT).show();
+        });
+        providerMediaBox.addView(fullWidth(mediaSaveBtn));
+
+        // Lanjutan (dilipat): bahasa, system prompt, temperature.
+        LinearLayout advCard = card();
+        c.addView(advCard);
+        LinearLayout advHeader = row();
+        advHeader.setMinimumHeight(dp(52));
+        TextView advTitle = label("Lanjutan", 15, C_TEXT, true);
+        advTitle.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        advHeader.addView(advTitle);
+        providerAdvancedToggle = label("Tampilkan", 13, C_MUTED, false);
+        advHeader.addView(providerAdvancedToggle);
+        advHeader.setOnClickListener(v -> {
+            providerAdvancedOpen = !providerAdvancedOpen;
+            refreshProviderAdvanced();
+        });
+        advCard.addView(advHeader);
+        providerAdvancedBox = new LinearLayout(this);
+        providerAdvancedBox.setOrientation(LinearLayout.VERTICAL);
+        providerAdvancedBox.setVisibility(View.GONE);
+        advCard.addView(providerAdvancedBox);
+        providerAdvancedBox.addView(fieldLabel("Bahasa"));
         String langSetting = I18n.setting(this);
-        int langPos = I18n.ID.equals(langSetting) ? 1 : I18n.EN.equals(langSetting) ? 2 : 0;
+        int langPos = I18n.ID.equals(langSetting) ? 1
+                : I18n.EN.equals(langSetting) ? 2 : 0;
         Button[] langBtns = new Button[3];
-        langCard.addView(segmented(new String[]{"Otomatis (region HP)", "Indonesia", "English"},
+        providerAdvancedBox.addView(segmented(
+                new String[]{"Otomatis", "Indonesia", "English"},
                 langPos, pos -> {
                     String v = pos == 1 ? I18n.ID : pos == 2 ? I18n.EN : I18n.AUTO;
                     if (!v.equals(I18n.setting(this))) {
+                        saveAllSettings();
                         prefs.edit().putString(I18n.PREF, v).apply();
                         recreate();
                     }
                 }, langBtns));
-        LinearLayout providerCard = card();
-        c.addView(providerCard);
-        providerCard.addView(fieldLabel("Provider"));
-        presetSpinner = spinner(PRESET_NAMES);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.setMargins(0, dp(6), 0, dp(8));
-        presetSpinner.setLayoutParams(plp);
-        presetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
-                if (initializing || pos == currentPreset) return;
-                savePresetFields(currentPreset);
-                currentPreset = pos;
-                loadPresetFields(pos);
-                prefs.edit().putInt("preset", pos).apply();
-                updateStatusForMode();
-            }
-            @Override public void onNothingSelected(AdapterView<?> p) {}
+        providerAdvancedBox.addView(fieldLabel("System prompt"));
+        systemField = field("Instruksi untuk AI…", false, true);
+        providerAdvancedBox.addView(systemField);
+        providerAdvancedBox.addView(fieldLabel("Temperature (0–2)"));
+        tempField = field("0.7", false, false);
+        providerAdvancedBox.addView(tempField);
+        Button saveBtn = button("Simpan", C_SURFACE2, C_TEXT);
+        saveBtn.setOnClickListener(v -> {
+            saveAllSettings();
+            Toast.makeText(this, I18n.tr(this, "Tersimpan"),
+                    Toast.LENGTH_SHORT).show();
         });
-        providerCard.addView(presetSpinner);
+        providerAdvancedBox.addView(fullWidth(saveBtn));
+        refreshProviderList();
+        return panelScroll(c);
+    }
 
-        providerCard.addView(fieldLabel("Base URL"));
-        baseField = field("https://openrouter.ai/api/v1", false, false);
-        providerCard.addView(baseField);
+    private void refreshProviderMedia() {
+        if (providerMediaBox != null) {
+            providerMediaBox.setVisibility(
+                    providerMediaOpen ? View.VISIBLE : View.GONE);
+        }
+        if (providerMediaToggle != null) {
+            providerMediaToggle.setText(I18n.tr(this,
+                    providerMediaOpen ? "Sembunyikan" : "Tampilkan"));
+        }
+    }
 
-        providerCard.addView(fieldLabel("API key (kosongkan untuk Ollama/LM Studio LAN)"));
-        keyField = field("sk-… / key dari provider", true, false);
-        providerCard.addView(keyField);
+    /** Buka menu Provider langsung ke bagian Gambar & Video. */
+    private void openProviderMediaSettings() {
+        providerMediaOpen = true;
+        refreshProviderMedia();
+        refreshProviderList();
+        showPanel(settingsPanel);
+    }
+
+    private void setSpinnerValue(Spinner spinner, String value) {
+        if (spinner == null || spinner.getAdapter() == null) return;
+        for (int i = 0; i < spinner.getAdapter().getCount(); i++) {
+            if (value.equals(String.valueOf(spinner.getAdapter().getItem(i)))) {
+                spinner.setSelection(i);
+                return;
+            }
+        }
+    }
+
+    private void refreshProviderAdvanced() {
+        if (providerAdvancedBox != null) {
+            providerAdvancedBox.setVisibility(
+                    providerAdvancedOpen ? View.VISIBLE : View.GONE);
+        }
+        if (providerAdvancedToggle != null) {
+            providerAdvancedToggle.setText(I18n.tr(this,
+                    providerAdvancedOpen ? "Sembunyikan" : "Tampilkan"));
+        }
+    }
+
+    /** Daftar provider: nama, kemampuan, Sample + Edit. */
+    private void refreshProviderList() {
+        if (providerListBox == null) return;
+        providerListBox.removeAllViews();
+        if (providers.isEmpty()) {
+            providerListBox.addView(caption("Belum ada provider."));
+            return;
+        }
+        for (ProviderStore.Provider prov : providers) {
+            LinearLayout card = card();
+            LinearLayout r = row();
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            texts.addView(label(prov.name, 15, C_TEXT, true));
+            String sub = ProviderCatalog.capabilityLabel(prov.caps);
+            String model = prov.can("Chat") ? prov.model
+                    : prov.modelFor(firstCategoryOf(prov));
+            if (!model.isEmpty()) sub += " · " + model;
+            if (providerKeyEmpty(prov)) sub += " · API key belum diisi";
+            TextView s = label(sub, 12, C_MUTED, false);
+            s.setSingleLine(true);
+            s.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            texts.addView(s);
+            r.addView(texts);
+            boolean active = prov.can("Chat")
+                    && prov.id.equals(activeProviderId);
+            TextView dot = label(active ? "\u25CF" : "\u25CB", 13,
+                    active ? C_ACCENT : C_MUTED, false);
+            dot.setPadding(dp(8), 0, dp(4), 0);
+            r.addView(dot);
+            Button sample = button("Sample", C_SURFACE2, C_TEXT);
+            sample.setOnClickListener(v -> showCloudSampleChooser(prov, null));
+            r.addView(sample);
+            Button edit = button("Edit", C_SURFACE2, C_TEXT);
+            edit.setOnClickListener(v -> showProviderEdit(prov.copy(), false));
+            r.addView(edit);
+            card.addView(r);
+            card.setOnClickListener(v -> {
+                if (prov.can("Chat")) {
+                    setActiveProvider(prov.id);
+                    if (currentMode != 0) setMode(0);
+                    else Toast.makeText(this, prov.name,
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    showProviderEdit(prov.copy(), false);
+                }
+            });
+            providerListBox.addView(card);
+        }
+    }
+
+    private String firstCategoryOf(ProviderStore.Provider p) {
+        for (String cat : ProviderCatalog.CATEGORIES) {
+            if (p.can(cat)) return cat;
+        }
+        return "Chat";
+    }
+
+    /**
+     * Tambah provider: pilihan preset berkelompok per kategori
+     * (Chat/TTS/Video/Gambar/Vision), chip ringkas 2 kolom. Memilih
+     * preset mengisi nama + Base URL + kategori + model otomatis;
+     * user tinggal isi API key (dan model bila mau ganti).
+     */
+    private void showAddProvider() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(caption("Pilih preset — nama, Base URL, kategori, "
+                + "dan model terisi otomatis. Tinggal API key."));
+        String[] groupNames = {"Chat", "TTS", "Video", "Gambar", "Vision"};
+        int[] groupCaps = {ProviderCatalog.CAP_CHAT,
+                ProviderCatalog.CAP_TTS, ProviderCatalog.CAP_T2V,
+                ProviderCatalog.CAP_T2I | ProviderCatalog.CAP_I2I,
+                ProviderCatalog.CAP_VISION};
+        final CustomDialog[] holder = new CustomDialog[1];
+        for (int g = 0; g < groupNames.length; g++) {
+            java.util.List<ProviderCatalog.Preset> inGroup =
+                    new java.util.ArrayList<>();
+            for (ProviderCatalog.Preset preset : ProviderCatalog.PRESETS) {
+                if ((preset.caps & groupCaps[g]) == 0) continue;
+                // Custom cukup sekali di grup Chat.
+                if ("custom".equals(preset.kind) && g != 0) continue;
+                inGroup.add(preset);
+            }
+            if (inGroup.isEmpty()) continue;
+            box.addView(fieldLabel(groupNames[g]));
+            LinearLayout chipRow = null;
+            for (int i = 0; i < inGroup.size(); i++) {
+                if (i % 2 == 0) {
+                    chipRow = row();
+                    box.addView(chipRow);
+                }
+                ProviderCatalog.Preset preset = inGroup.get(i);
+                String shortName = preset.name
+                        .replace(" (Anthropic)", "")
+                        .replace("Google Gemini / AI Studio", "Gemini")
+                        .replace("Custom (OpenAI-compatible)", "Custom");
+                Button chip = button(shortName, C_SURFACE2, C_TEXT);
+                chip.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                chip.setSingleLine(true);
+                chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        0, dp(48), 1f);
+                lp.setMargins(0, dp(3), dp(6), dp(3));
+                chip.setLayoutParams(lp);
+                chip.setOnClickListener(v -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    showProviderEdit(
+                            ProviderStore.fromKind(preset.kind), true);
+                });
+                chipRow.addView(chip);
+                if (i == inGroup.size() - 1 && i % 2 == 0) {
+                    View spacer = new View(this);
+                    spacer.setLayoutParams(new LinearLayout.LayoutParams(
+                            0, dp(48), 1f));
+                    chipRow.addView(spacer);
+                }
+            }
+        }
+        holder[0] = dialog().setTitle("Tambah provider")
+                .setView(box)
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    /**
+     * Edit/tambah satu provider: nama bebas, Base URL, API key
+     * (terenkripsi, tidak ikut backup), kemampuan per kategori,
+     * model/endpoint per kategori, suara TTS, catatan kuota jujur,
+     * dan tombol Sample cloud per kategori.
+     */
+    private void showProviderEdit(ProviderStore.Provider draft, boolean isNew) {
+        showProviderEdit(draft, isNew, null, null);
+    }
+
+    private void showProviderEdit(ProviderStore.Provider draft, boolean isNew,
+                                  String presetKey) {
+        showProviderEdit(draft, isNew, presetKey, null);
+    }
+
+    private void showProviderEdit(ProviderStore.Provider draft, boolean isNew,
+                                  String presetKey,
+                                  java.util.function.Consumer<ProviderStore.Provider> onSaved) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        ProviderCatalog.Preset preset = ProviderCatalog.byKind(draft.kind);
+        if (preset != null) {
+            box.addView(caption(ProviderCatalog.capabilityLabel(preset.caps)
+                    + " · Kuota: " + preset.quota));
+        }
+        box.addView(fieldLabel("Nama (bebas)"));
+        EditText nameF = field("mis. Gemini saya", false, false);
+        nameF.setText(draft.name);
+        box.addView(nameF);
+        box.addView(fieldLabel("Base URL"));
+        EditText baseF = field("https://…/v1", false, false);
+        baseF.setText(draft.base);
+        box.addView(baseF);
+        box.addView(fieldLabel("API key"));
+        EditText keyF = field(preset == null ? "sk-…" : preset.keyHint,
+                true, false);
+        if (presetKey != null) keyF.setText(presetKey);
+        else if (!isNew) keyF.setText(ProviderStore.key(this, draft));
+        box.addView(keyF);
         CheckBox showKey = checkBox("Tampilkan API key");
-        showKey.setOnCheckedChangeListener((b, checked) -> keyField.setInputType(
+        showKey.setOnCheckedChangeListener((b, checked) -> keyF.setInputType(
                 InputType.TYPE_CLASS_TEXT | (checked
                         ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                         : InputType.TYPE_TEXT_VARIATION_PASSWORD)));
-        providerCard.addView(showKey);
-        providerCard.addView(caption("API key disimpan terenkripsi di HP ini (Android Keystore), "
-                + "tidak ditanam di APK dan tidak dikirim ke mana pun selain provider pilihanmu."));
+        box.addView(showKey);
 
-        LinearLayout modelCard = card();
-        c.addView(modelCard);
-        modelCard.addView(fieldLabel("Nama model"));
-        modelField = field("mis. openai/gpt-4o-mini", false, false);
-        modelCard.addView(modelField);
-        Button fetchBtn = button("Ambil daftar model", C_SURFACE2, C_TEXT);
-        fetchBtn.setOnClickListener(v -> fetchModels());
-        modelCard.addView(fullWidth(fetchBtn));
+        box.addView(fieldLabel("Kategori"));
+        java.util.Set<String> capSelected = new java.util.HashSet<>();
+        LinearLayout capRow = null;
+        String[] capLabels = {"Chat", "TTS", "Video", "Gambar",
+                "Edit gambar", "Vision gambar", "Vision video"};
+        for (int i = 0; i < ProviderCatalog.CATEGORIES.length; i++) {
+            String cat = ProviderCatalog.CATEGORIES[i];
+            if (draft.can(cat)) capSelected.add(cat);
+            if (i % 3 == 0) {
+                capRow = row();
+                box.addView(capRow);
+            }
+            Button chip = button(capLabels[i], C_SURFACE2, C_TEXT);
+            chip.setSingleLine(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, dp(44), 1f);
+            lp.setMargins(0, dp(3), dp(6), dp(3));
+            chip.setLayoutParams(lp);
+            Runnable paint = () -> {
+                boolean on = capSelected.contains(cat);
+                chip.setBackground(roundedStroke(
+                        on ? C_SURFACE2 : C_SURFACE, 999,
+                        on ? C_ACCENT : C_BORDER));
+                chip.setTextColor(on ? C_TEXT : C_MUTED);
+            };
+            paint.run();
+            chip.setOnClickListener(v -> {
+                if (!capSelected.remove(cat)) capSelected.add(cat);
+                paint.run();
+            });
+            capRow.addView(chip);
+        }
 
-        LinearLayout behaviorCard = card();
-        c.addView(behaviorCard);
-        behaviorCard.addView(fieldLabel("System prompt"));
-        systemField = field("Instruksi untuk AI…", false, true);
-        behaviorCard.addView(systemField);
+        box.addView(fieldLabel(draft.can("Chat") ? "Model Chat" : "Model utama"));
+        EditText modelF = field("mis. gemini-2.5-flash", false, false);
+        modelF.setText(draft.model);
+        box.addView(modelF);
+        java.util.Map<String, EditText> modelFields = new java.util.HashMap<>();
+        java.util.List<String> extraCats = new java.util.ArrayList<>();
+        for (String cat : ProviderCatalog.CATEGORIES) {
+            if ("Chat".equals(cat)) continue;
+            if (!draft.can(cat) && (preset == null
+                    || (preset.caps & ProviderCatalog.capabilityFor(cat)) == 0)) {
+                continue;
+            }
+            extraCats.add(cat);
+        }
+        LinearLayout extraBox = new LinearLayout(this);
+        extraBox.setOrientation(LinearLayout.VERTICAL);
+        if (extraCats.size() > 1) {
+            Button toggle = button("Model per kategori (" + extraCats.size()
+                    + ")  ▸", C_SURFACE2, C_TEXT);
+            toggle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            extraBox.setVisibility(View.GONE);
+            toggle.setOnClickListener(v -> {
+                boolean open = extraBox.getVisibility() != View.VISIBLE;
+                extraBox.setVisibility(open ? View.VISIBLE : View.GONE);
+                toggle.setText(I18n.tr(this, "Model per kategori ("
+                        + extraCats.size() + ")" + (open ? "  ▾" : "  ▸")));
+            });
+            box.addView(fullWidth(toggle));
+        }
+        box.addView(extraBox);
+        for (String cat : extraCats) {
+            extraBox.addView(fieldLabel("Model " + cat));
+            EditText f = field(preset == null ? "" : preset.defaultModel(cat),
+                    false, false);
+            f.setText(draft.modelFor(cat));
+            modelFields.put(cat, f);
+            extraBox.addView(f);
+        }
+        EditText voiceF = null;
+        if (draft.can(AppState.CAT_TTS) || (preset != null
+                && (preset.caps & ProviderCatalog.CAP_TTS) != 0)) {
+            box.addView(fieldLabel("Suara TTS (voice id/nama)"));
+            voiceF = field(preset == null ? "" : preset.voice, false, false);
+            voiceF.setText(draft.voice);
+            box.addView(voiceF);
+        }
+        final EditText voiceField = voiceF;
 
-        behaviorCard.addView(fieldLabel("Temperature (0–2, default 0.7)"));
-        tempField = field("0.7", false, false);
-        // Temperature teks standar; validasi angka manual saat simpan.
-        behaviorCard.addView(tempField);
+        java.util.function.Supplier<ProviderStore.Provider> draftFromFields = () -> {
+            ProviderStore.Provider d = draft.copy();
+            d.name = nameF.getText().toString().trim();
+            d.base = baseF.getText().toString().trim();
+            d.model = modelF.getText().toString().trim();
+            int caps = 0;
+            for (String cat : capSelected) {
+                caps |= ProviderCatalog.capabilityFor(cat);
+            }
+            d.caps = caps;
+            for (java.util.Map.Entry<String, EditText> e : modelFields.entrySet()) {
+                String v = e.getValue().getText().toString().trim();
+                if (v.isEmpty()) d.categoryModels.remove(e.getKey());
+                else d.categoryModels.put(e.getKey(), v);
+            }
+            if (voiceField != null) {
+                d.voice = voiceField.getText().toString().trim();
+            }
+            return d;
+        };
 
-        Button saveBtn = button("Simpan pengaturan", C_ACCENT, Color.WHITE);
-        saveBtn.setOnClickListener(v -> {
-            saveAllSettings();
-            Toast.makeText(this, I18n.tr(this, "Pengaturan tersimpan"), Toast.LENGTH_SHORT).show();
-            updateStatusForMode();
-        });
-        c.addView(fullWidth(saveBtn));
-        c.addView(caption("Ollama/LM Studio memakai HTTP di jaringan rumahmu. "
-                + "Hanya pakai di WiFi rumah sendiri, jangan di WiFi publik. "
-                + "Ganti 192.168.1.10 dengan IP PC-mu."));
+        if (draft.can("Chat")) {
+            LinearLayout btnRow = row();
+            Button fetchBtn = button("Ambil daftar model", C_SURFACE2, C_TEXT);
+            fetchBtn.setOnClickListener(v -> fetchModelsFor(draft.kind,
+                    baseF.getText().toString(),
+                    keyF.getText().toString().trim(),
+                    model -> modelF.setText(model)));
+            btnRow.addView(fetchBtn);
+            Button testBtn = button("Tes Koneksi", C_SURFACE2, C_TEXT);
+            testBtn.setOnClickListener(v -> testConnectionFor(draft.kind,
+                    nameF.getText().toString().trim(),
+                    baseF.getText().toString(),
+                    keyF.getText().toString().trim(),
+                    modelF.getText().toString().trim(), testBtn));
+            btnRow.addView(testBtn);
+            equalRow(btnRow);
+            box.addView(btnRow);
+        }
 
-        LinearLayout migCard = card();
-        c.addView(migCard);
-        migCard.addView(fieldLabel("Backup"));
-        migCard.addView(caption("Ekspor atau impor percakapan, pengaturan, model local, "
-                + "dan galeri untuk pindah ke device lain atau install ulang. "
-                + "API key tidak ikut backup."));
-        Button migBtn = button("Buka Backup", C_SURFACE2, C_TEXT);
-        migBtn.setOnClickListener(v -> { showPanel(backupPanel); refreshBackupSummary(); });
-        migCard.addView(fullWidth(migBtn));
+        Button sampleBtn = button("Sample cloud per kategori",
+                C_SURFACE2, C_TEXT);
+        sampleBtn.setOnClickListener(v -> showCloudSampleChooser(
+                draftFromFields.get(), keyF.getText().toString().trim()));
+        box.addView(fullWidth(sampleBtn));
 
-        LinearLayout creditCard = card();
-        c.addView(creditCard);
-        creditCard.addView(fieldLabel("Credit"));
-        creditCard.addView(caption("Pembuat aplikasi, teknologi, dan sumber model yang dipakai."));
-        Button creditBtn = button("Lihat Credit", C_SURFACE2, C_TEXT);
-        creditBtn.setOnClickListener(v -> showPanel(creditPanel));
-        creditCard.addView(fullWidth(creditBtn));
-        return panelScroll(c);
+        final CustomDialog[] holder = new CustomDialog[1];
+        if (!isNew) {
+            Button delBtn = button("Hapus provider", C_DANGER_BG, C_DANGER);
+            delBtn.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                confirmDeleteProvider(draft);
+            });
+            box.addView(fullWidth(delBtn));
+        }
+        holder[0] = dialog().setTitle(isNew ? "Tambah provider" : "Edit provider")
+                .setView(box)
+                .setPositiveButton("Simpan", (d, w) -> {
+                    ProviderStore.Provider edited = draftFromFields.get();
+                    if (edited.name.isEmpty() || edited.base.isEmpty()) {
+                        Toast.makeText(this, I18n.tr(this,
+                                "Nama dan Base URL wajib diisi"),
+                                Toast.LENGTH_SHORT).show();
+                        showProviderEdit(edited, isNew,
+                                keyF.getText().toString(), onSaved);
+                        return;
+                    }
+                    if (edited.caps == 0) {
+                        Toast.makeText(this, I18n.tr(this,
+                                "Pilih minimal satu kategori"),
+                                Toast.LENGTH_SHORT).show();
+                        showProviderEdit(edited, isNew,
+                                keyF.getText().toString(), onSaved);
+                        return;
+                    }
+                    ProviderStore.Provider existing =
+                            ProviderStore.find(providers, edited.id);
+                    ProviderStore.Provider saved;
+                    if (existing == null) {
+                        providers.add(edited);
+                        saved = edited;
+                    } else {
+                        existing.name = edited.name;
+                        existing.base = edited.base;
+                        existing.model = edited.model;
+                        existing.kind = edited.kind;
+                        existing.caps = edited.caps;
+                        existing.categoryModels.clear();
+                        existing.categoryModels.putAll(edited.categoryModels);
+                        existing.voice = edited.voice;
+                        saved = existing;
+                    }
+                    ProviderStore.setKey(this, saved,
+                            keyF.getText().toString().trim());
+                    // Provider media saja tidak menjadi provider Chat aktif.
+                    if (saved.can("Chat")
+                            && (isNew && onSaved == null
+                                    || activeProvider() == null)) {
+                        activeProviderId = saved.id;
+                    }
+                    ProviderStore.save(this, providers, activeProviderId);
+                    sanitizeCategoryCloudSources();
+                    refreshProviderList();
+                    updateStatusForMode();
+                    refreshCategoryUi();
+                    refreshCategoryModelRows();
+                    Toast.makeText(this, I18n.tr(this, "Tersimpan"),
+                            Toast.LENGTH_SHORT).show();
+                    if (onSaved != null) onSaved.accept(saved);
+                })
+                .setNegativeButton("Batal", null)
+                .show();
     }
+
+    private void confirmDeleteProvider(ProviderStore.Provider prov) {
+        dialog().setTitle("Hapus provider?")
+                .setMessage(prov.name)
+                .setPositiveButton("Hapus", (d, w) -> {
+                    providers.removeIf(p -> p.id.equals(prov.id));
+                    ProviderStore.removeKey(this, prov);
+                    boolean presetLeft = false;
+                    for (ProviderStore.Provider p : providers) {
+                        if (p.preset == prov.preset && prov.preset >= 0) {
+                            presetLeft = true;
+                        }
+                    }
+                    if (prov.preset >= 0 && prov.preset < 8 && !presetLeft) {
+                        prefs.edit().remove("apikey_" + prov.preset).apply();
+                    }
+                    if (prov.id.equals(activeProviderId)) {
+                        ProviderStore.Provider firstChat =
+                                firstCapableProvider("Chat");
+                        activeProviderId = firstChat == null
+                                ? null : firstChat.id;
+                    }
+                    ProviderStore.save(this, providers, activeProviderId);
+                    sanitizeCategoryCloudSources();
+                    refreshProviderList();
+                    updateStatusForMode();
+                    refreshCategoryUi();
+                    refreshCategoryModelRows();
+                })
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    // ================= sample cloud per provider =================
+    /** Pilih kategori sample yang mampu dilayani provider ini. */
+    private void showCloudSampleChooser(ProviderStore.Provider prov,
+                                        String keyOverride) {
+        java.util.List<String> cats = new java.util.ArrayList<>();
+        for (String cat : ProviderCatalog.CATEGORIES) {
+            if (prov.can(cat)) cats.add(cat);
+        }
+        if (cats.isEmpty()) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Provider ini belum melayani kategori apa pun."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (cats.size() == 1) {
+            confirmCloudSample(prov, cats.get(0), keyOverride);
+            return;
+        }
+        String[] items = cats.toArray(new String[0]);
+        dialog().setTitle("Sample " + prov.name)
+                .setItems(items, (d, which) -> confirmCloudSample(
+                        prov, items[which], keyOverride))
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    /** Konfirmasi biaya/kuota sebelum sample cloud generate. */
+    private void confirmCloudSample(ProviderStore.Provider prov, String category,
+                                    String keyOverride) {
+        String quota = ProviderCatalog.quotaNote(prov.kind);
+        dialog().setTitle("Sample " + category)
+                .setMessage("Generate sample lewat " + prov.name
+                        + " (" + prov.modelFor(category) + ") dengan prompt sample " + category + ":\n\n“"
+                        + ModelSampleLogic.samplePromptForCategory(category) + "”\n\n"
+                        + (quota.isEmpty() ? "Biaya/kuota tergantung provider."
+                                : "Kuota: " + quota)
+                        + "\nSample ini memakai API key/saldo/kuotamu sendiri.")
+                .setPositiveButton("Lanjut, generate", (d, w) ->
+                        runCloudSample(prov, category, keyOverride))
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    private String sampleKey(ProviderStore.Provider prov, String keyOverride) {
+        if (keyOverride != null) return keyOverride.trim();
+        return ProviderStore.key(this, prov);
+    }
+
+    private void runCloudSample(ProviderStore.Provider prov, String category,
+                                String keyOverride) {
+        String key = sampleKey(prov, keyOverride);
+        if (prov.needsKey() && key.isEmpty()) {
+            dialog().setTitle("API key kosong")
+                    .setMessage("Isi API key " + prov.name + " dulu.")
+                    .setPositiveButton("Edit provider", (d, w) ->
+                            showProviderEdit(prov.copy(),
+                                    ProviderStore.find(providers, prov.id) == null))
+                    .setNegativeButton("Batal", null)
+                    .show();
+            return;
+        }
+        if (AppState.CAT_T2V.equals(category)) {
+            // Job video background; hasil nempel di percakapan aktif.
+            startVideoGenerateWithProvider(ModelSampleLogic.samplePromptForCategory(category), prov, key,
+                    null, true);
+            return;
+        }
+        if (mediaBusy) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Media sedang diproses, tunggu sebentar"),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        mediaBusy = true;
+        setStatusText(I18n.tr(this, "Membuat sample " + category
+                + " via " + prov.name + "…"));
+        new Thread(() -> {
+            try {
+                if ("Chat".equals(category)
+                        || AppState.CAT_I2T.equals(category)
+                        || AppState.CAT_V2T.equals(category)) {
+                    String answer = cloudSampleTextAnswer(prov, key, category);
+                    runOnUiThread(() -> {
+                        mediaBusy = false;
+                        setStatusText("");
+                        dialog().setTitle("Sample " + category + " · " + prov.name)
+                                .setMessage(answer.isEmpty()
+                                        ? "(jawaban kosong dari model)" : answer)
+                                .setPositiveButton("Tutup", null)
+                                .show();
+                    });
+                } else if (AppState.CAT_TTS.equals(category)) {
+                    MediaApi.AudioResult audio = MediaApi.synthesizeSpeech(
+                            prov.kind, prov.base, key,
+                            prov.modelFor(category), prov.voice,
+                            ModelSampleLogic.samplePromptForCategory(category));
+                    File out = saveSampleFile("sample-audio", audio.extension,
+                            audio.bytes);
+                    runOnUiThread(() -> {
+                        mediaBusy = false;
+                        setStatusText("");
+                        lastMediaFile = out;
+                        showGalleryAudio(out);
+                    });
+                } else {
+                    boolean edit = AppState.CAT_I2I.equals(category);
+                    MediaApi.ImageResult result = MediaApi.generateImageProvider(
+                            prov.kind, prov.base, key, prov.modelFor(category),
+                            ModelSampleLogic.samplePromptForCategory(category),
+                            prefs.getString("media_aspect", "1:1"),
+                            edit ? sampleSourceImageDataUrl() : null);
+                    File out = saveSampleFile("sample-gambar",
+                            MediaApi.extensionForMime(result.mimeTypes.get(0)),
+                            result.images.get(0));
+                    runOnUiThread(() -> {
+                        mediaBusy = false;
+                        setStatusText("");
+                        lastMediaFile = out;
+                        showGalleryImage(out);
+                    });
+                }
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    mediaBusy = false;
+                    setStatusText(I18n.tr(this, "Sample gagal: "
+                            + friendlyError(e)));
+                    showError("Sample " + category + " via " + prov.name
+                            + " gagal:\n" + friendlyError(e));
+                });
+            }
+        }).start();
+    }
+
+    private File saveSampleFile(String prefix, String ext, byte[] bytes)
+            throws Exception {
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                .format(new Date());
+        File out = new File(AppState.mediaDir(this),
+                prefix + "-" + stamp + "." + ext);
+        try (FileOutputStream fos = new FileOutputStream(out)) {
+            fos.write(bytes);
+        }
+        return out;
+    }
+
+    /** Gambar sumber contoh lokal untuk sample Image to Image/Vision. */
+    private String sampleSourceImageDataUrl() {
+        Bitmap bmp = Bitmap.createBitmap(640, 400, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        canvas.drawColor(Color.parseColor("#141416"));
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.parseColor("#0A84FF"));
+        canvas.drawCircle(320, 170, 90, paint);
+        paint.setColor(Color.WHITE);
+        paint.setTextSize(34);
+        paint.setTextAlign(Paint.Align.CENTER);
+        canvas.drawText("Mz Local Agent", 320, 320, paint);
+        ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.JPEG, 85, jpeg);
+        return "data:image/jpeg;base64," + Base64.encodeToString(
+                jpeg.toByteArray(), Base64.NO_WRAP);
+    }
+
+    /** Sample Chat/Image to Text/Video to Text: prompt sesuai kategori. */
+    private String cloudSampleTextAnswer(ProviderStore.Provider prov, String key,
+                                         String category) throws Exception {
+        JSONArray messages = new JSONArray();
+        if ("Chat".equals(category)) {
+            messages.put(new JSONObject().put("role", "user")
+                    .put("content", ModelSampleLogic.samplePromptForCategory(category)));
+        } else {
+            JSONArray content = new JSONArray()
+                    .put(new JSONObject().put("type", "text")
+                            .put("text", ModelSampleLogic.samplePromptForCategory(category)));
+            int frames = AppState.CAT_V2T.equals(category) ? 3 : 1;
+            for (int i = 0; i < frames; i++) {
+                content.put(new JSONObject().put("type", "image_url")
+                        .put("image_url", new JSONObject()
+                                .put("url", sampleSourceImageDataUrl())));
+            }
+            messages.put(new JSONObject().put("role", "user")
+                    .put("content", content));
+        }
+        StringBuilder sb = new StringBuilder();
+        ApiClient client = new ApiClient();
+        String model = prov.modelFor(category);
+        if ("claude".equals(prov.kind)) {
+            client.streamAnthropic(prov.base, key, model, temperature(),
+                    messages, token -> sb.append(token));
+        } else {
+            client.streamChat(prov.base, key, model, temperature(),
+                    messages, token -> sb.append(token));
+        }
+        return sb.toString().trim();
+    }
+
+    /** Ambil daftar model dari server provider, pilih satu. */
+    private void fetchModelsFor(String kind, String base, String key,
+                                java.util.function.Consumer<String> onPick) {
+        setStatusText(I18n.tr(this, "Mengambil daftar model…"));
+        new Thread(() -> {
+            try {
+                List<String> models = new ApiClient().fetchModels(kind, base, key);
+                runOnUiThread(() -> {
+                    setStatusText("");
+                    String[] arr = models.toArray(new String[0]);
+                    dialog().setTitle("Pilih model (" + arr.length + ")")
+                            .setItems(arr, (d, which) -> onPick.accept(arr[which]))
+                            .setNegativeButton("Batal", null)
+                            .show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    setStatusText("");
+                    showError("Gagal mengambil daftar model:\n" + friendlyError(e));
+                });
+            }
+        }).start();
+    }
+
+    /** Tes koneksi: ambil daftar model dari server provider. */
+    private void testConnectionFor(String kind, String name, String base,
+                                   String key, String chosenModel, Button btn) {
+        btn.setEnabled(false);
+        btn.setText(I18n.tr(this, "Menguji…"));
+        new Thread(() -> {
+            try {
+                List<String> models = new ApiClient().fetchModels(kind, base, key);
+                boolean found = chosenModel.isEmpty()
+                        || models.contains(chosenModel);
+                runOnUiThread(() -> {
+                    btn.setEnabled(true);
+                    btn.setText(I18n.tr(this, "Tes Koneksi"));
+                    String msg = I18n.tr(this, "Koneksi berhasil. ")
+                            + models.size() + I18n.tr(this, " model.")
+                            + (found ? "" : "\n" + I18n.tr(this,
+                                    "Model terpilih tidak ada di daftar server."));
+                    dialog().setTitle(name.isEmpty() ? "Tes Koneksi" : name)
+                            .setMessage(msg)
+                            .setPositiveButton("OK", null).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    btn.setEnabled(true);
+                    btn.setText(I18n.tr(this, "Tes Koneksi"));
+                    showError(I18n.tr(this, "Koneksi gagal: ")
+                            + friendlyError(e));
+                });
+            }
+        }).start();
+    }
+
+    // ================= panel Model Local =================
+    // Kategori saja, bisa dilipat, TANPA subkategori bersarang:
+    // membuka kategori langsung daftar model (Chat memakai filter
+    // chip tier satu baris + label tier kecil di kartu). Saat pertama
+    // dibuka SEMUA kategori terlipat. Header kategori berupa kartu
+    // outline halus + ikon + nama + jumlah terdownload + chevron,
+    // aksen redup berbeda per kategori (harmonis UI hitam).
+    private final java.util.Map<String, LinearLayout> sectionBodies =
+            new java.util.HashMap<>();
+    private final java.util.Map<String, TextView> sectionSummaries =
+            new java.util.HashMap<>();
+    private final java.util.Map<String, View> sectionChevrons =
+            new java.util.HashMap<>();
+    private final java.util.Map<String, View> catalogCardViews =
+            new java.util.HashMap<>();
+    /** Filter tingkat per kategori (chip satu baris, bukan lipatan). */
+    private final java.util.Map<String, String> tierFilters =
+            new java.util.HashMap<>();
+    private final java.util.Map<String, LinearLayout> tierFilterRows =
+            new java.util.HashMap<>();
+    private final java.util.Set<String> sectionUserToggled =
+            new java.util.HashSet<>();
 
     private View buildLocalPanel() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.addView(heading("Model Local"));
-        c.addView(caption("llama.cpp jalan langsung di HP, tanpa internet."));
         localStatus = label("", 13, C_TEXT, false);
-        localStatus.setLineSpacing(0, 1.2f);
         localStatus.setBackground(roundedStroke(C_SURFACE, 12, C_BORDER));
-        localStatus.setPadding(dp(14), dp(12), dp(14), dp(12));
+        localStatus.setPadding(dp(14), dp(10), dp(14), dp(10));
         c.addView(localStatus);
 
+        catalogBox = new LinearLayout(this);
+        catalogBox.setOrientation(LinearLayout.VERTICAL);
+        c.addView(catalogBox);
+        buildModelCategories();
+
         c.addView(sectionTitle("Jawaban local"));
-        localAnswerDesc = caption("");
-        c.addView(localAnswerDesc);
         localAnswerBtns = new Button[3];
         localAnswerPos = prefs.getInt("local_answer_length", 1);
         c.addView(segmented(new String[]{"Singkat", "Normal", "Panjang"},
                 localAnswerPos, pos -> {
                     localAnswerPos = pos;
                     prefs.edit().putInt("local_answer_length", pos).apply();
-                    updateLocalAnswerDesc();
-                    Toast.makeText(this, "Jawaban local: "
-                            + (pos == 0 ? "Singkat (maks 256 token)"
-                                    : pos == 2 ? "Panjang (maks 1024 token)"
-                                    : "Normal (maks 512 token)"),
-                            Toast.LENGTH_SHORT).show();
                 }, localAnswerBtns));
-        updateLocalAnswerDesc();
 
-        c.addView(sectionTitle("Katalog model"));
-        c.addView(caption("14 model, dikelompokkan Ringan, Seimbang, Berat, "
-                + "Uncensored, dan Eksperimental. Pilih sesuai RAM HP. Model yang "
-                + "dipakai ditandai Aktif. Download satu model dalam satu waktu, "
-                + "berjalan di background, dan bisa dilanjutkan."));
-        c.addView(caption("Grup Uncensored menjawab lebih bebas daripada model "
-                + "biasa. Kualitas dan kebenaran jawabannya tanggung jawabmu."));
-        c.addView(caption("Spek HP minimal (semua tier): Android 8.0+, CPU 64-bit arm64, "
-                + "storage bebas minimal ukuran model + 1 GB. Chipset kelas menengah ke "
-                + "atas disarankan untuk Seimbang ke atas; flagship/kelas atas untuk "
-                + "Berat/Eksperimental. Kecepatan sangat tergantung chipset, HP bisa "
-                + "panas — tutup aplikasi lain saat model besar jalan."));
-        catalogBox = new LinearLayout(this);
-        catalogBox.setOrientation(LinearLayout.VERTICAL);
-        c.addView(catalogBox);
-        buildCatalogUi();
-        c.addView(sectionTitle("Download background"));
+        c.addView(sectionTitle("Download"));
         LinearLayout dlCard = card();
         c.addView(dlCard);
-        wifiOnlyCheck = checkBox("Download hanya saat WiFi (hemat kuota)");
+        wifiOnlyCheck = checkBox("Hanya saat WiFi");
         wifiOnlyCheck.setChecked(prefs.getBoolean("dl_wifi_only", true));
         wifiOnlyCheck.setOnCheckedChangeListener((b, checked) -> {
             prefs.edit().putBoolean("dl_wifi_only", checked).apply();
-            Toast.makeText(this, I18n.tr(this, checked
-                    ? "Download hanya jalan saat WiFi"
-                    : "Download boleh memakai data seluler"), Toast.LENGTH_SHORT).show();
             if (!checked && "waiting_wifi".equals(prefs.getString("dl_state", "idle"))) {
                 startDownloadService();
             }
             refreshDownloadUi();
         });
         dlCard.addView(wifiOnlyCheck);
-        LinearLayout dlRow = row();
-        pauseResumeBtn = button("Pause", C_SURFACE2, C_TEXT);
-        pauseResumeBtn.setOnClickListener(v -> {
-            String state = prefs.getString("dl_state", "idle");
-            if ("downloading".equals(state) || "waiting_wifi".equals(state)) {
-                DownloadService.requestPause();
-                Toast.makeText(this, I18n.tr(this, "Download dijeda"), Toast.LENGTH_SHORT).show();
-            } else {
-                startDownloadService();
-            }
-            refreshDownloadUi();
-        });
-        dlRow.addView(pauseResumeBtn);
-        cancelDlBtn = button("Batal download", C_DANGER_BG, C_DANGER);
-        cancelDlBtn.setOnClickListener(v -> confirmCancelDownload(
-                AppState.catalogById(prefs.getString("dl_model_id", "qwen2.5-1.5b"))));
-        dlRow.addView(cancelDlBtn);
-        equalRow(dlRow);
-        dlCard.addView(dlRow);
         downloadProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         downloadProgress.setMax(1000);
         downloadProgress.setProgressTintList(ColorStateList.valueOf(C_ACCENT));
@@ -1861,42 +2770,469 @@ public class MainActivity extends Activity {
         dlCard.addView(downloadProgress);
         downloadText = label("", 12, C_MUTED, false);
         dlCard.addView(downloadText);
-        dlCard.addView(caption("Download memakai beberapa koneksi paralel agar lebih cepat "
-                + "bila satu koneksi dibatasi server/jaringan. Kecepatan akhir tetap "
-                + "tergantung jaringan dan server. Pause mempertahankan progres untuk "
-                + "dilanjutkan; Batal download menghapus file sebagian."));
+        LinearLayout dlRow = row();
+        pauseResumeBtn = button("Pause", C_SURFACE2, C_TEXT);
+        pauseResumeBtn.setOnClickListener(v -> {
+            String state = prefs.getString("dl_state", "idle");
+            if ("downloading".equals(state) || "waiting_wifi".equals(state)) {
+                DownloadService.requestPause();
+            } else {
+                startDownloadService();
+            }
+            refreshDownloadUi();
+        });
+        dlRow.addView(pauseResumeBtn);
+        cancelDlBtn = button("Batal", C_DANGER_BG, C_DANGER);
+        cancelDlBtn.setOnClickListener(v -> confirmCancelDownload(
+                AppState.catalogById(prefs.getString("dl_model_id", "qwen2.5-1.5b"))));
+        dlRow.addView(cancelDlBtn);
+        equalRow(dlRow);
+        dlCard.addView(dlRow);
 
-        c.addView(sectionTitle("Kelola model"));
+        c.addView(sectionTitle("Kelola"));
         LinearLayout manageCard = card();
         c.addView(manageCard);
         LinearLayout r1 = row();
-        Button importBtn = button("Import .gguf dari storage", C_SURFACE2, C_TEXT);
+        Button importBtn = button("Import .gguf", C_SURFACE2, C_TEXT);
         importBtn.setOnClickListener(v -> importModel());
         r1.addView(importBtn);
-        Button chooseBtn = button("Pilih model tersimpan", C_SURFACE2, C_TEXT);
+        Button chooseBtn = button("Model tersimpan", C_SURFACE2, C_TEXT);
         chooseBtn.setOnClickListener(v -> chooseSavedModel());
         r1.addView(chooseBtn);
         equalRow(r1);
         manageCard.addView(r1);
-
         LinearLayout r2 = row();
-        Button loadBtn = button("Muat model", C_SURFACE2, C_TEXT);
+        Button loadBtn = button("Muat", C_SURFACE2, C_TEXT);
         loadBtn.setOnClickListener(v -> loadLocalModel(true));
         r2.addView(loadBtn);
-        Button unloadBtn = button("Lepas model", C_SURFACE2, C_TEXT);
+        Button unloadBtn = button("Lepas", C_SURFACE2, C_TEXT);
         unloadBtn.setOnClickListener(v -> unloadLocalAsync());
         r2.addView(unloadBtn);
-        Button deleteBtn = button("Hapus model", C_DANGER_BG, C_DANGER);
+        Button deleteBtn = button("Hapus aktif", C_DANGER_BG, C_DANGER);
         deleteBtn.setOnClickListener(v -> confirmDeleteModel());
         r2.addView(deleteBtn);
         equalRow(r2);
         manageCard.addView(r2);
 
-        manageCard.addView(caption("Model kecil 1–3B paling masuk akal di HP. Makin besar model, "
-                + "makin lambat & panas. Mode ini jalan 100% offline setelah model terdownload. "
-                + "Semua model katalog dipakai untuk teks saja di aplikasi ini "
-                + "(fitur lihat gambar/vision tidak termasuk)."));
+        Button galleryBtn = button("Galeri", C_SURFACE2, C_TEXT);
+        galleryBtn.setOnClickListener(v -> showGalleryDialog());
+        c.addView(fullWidth(galleryBtn));
+        refreshCategoryUi();
         return panelScroll(c);
+    }
+
+    /**
+     * Aksen redup per kategori: berbeda tapi harmonis dengan UI hitam
+     * elegan (tidak neon/mencolok). Dipakai ikon, outline, dan titik.
+     */
+    private int categoryAccent(String category) {
+        if ("Chat".equals(category)) return Color.parseColor("#7FA6C9");
+        if (AppState.CAT_OMNI.equals(category)) return Color.parseColor("#A79BC7");
+        if (AppState.CAT_TTS.equals(category)) return Color.parseColor("#7FB8A4");
+        if (AppState.CAT_T2V.equals(category)) return Color.parseColor("#C9A86A");
+        if (AppState.CAT_T2I.equals(category)) return Color.parseColor("#C98A9B");
+        if (AppState.CAT_I2I.equals(category)) return Color.parseColor("#9BB87F");
+        if (AppState.CAT_I2T.equals(category)) return Color.parseColor("#8A9CC9");
+        if (AppState.CAT_V2T.equals(category)) return Color.parseColor("#C2A1A1");
+        return C_MUTED;
+    }
+
+    /**
+     * Header kategori: kartu outline halus aksen redup + ikon + nama
+     * + jumlah terdownload + chevron. Awalnya selalu terlipat.
+     */
+    private LinearLayout collapsibleSection(LinearLayout parent, String key,
+                                            String title) {
+        int accent = categoryAccent(key);
+        LinearLayout header = row();
+        header.setMinimumHeight(dp(58));
+        header.setPadding(dp(14), dp(10), dp(12), dp(10));
+        header.setBackground(roundedStroke(C_SURFACE, 14,
+                Color.argb(0x59, Color.red(accent), Color.green(accent),
+                        Color.blue(accent))));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.setMargins(0, dp(4), 0, dp(4));
+        header.setLayoutParams(hlp);
+        LineIconView icon = new LineIconView(this, categoryIcon(key), accent);
+        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(22), dp(22)));
+        header.addView(icon);
+        View dot = new View(this);
+        dot.setBackground(rounded(accent, 999));
+        LinearLayout.LayoutParams dotLp =
+                new LinearLayout.LayoutParams(dp(6), dp(6));
+        dotLp.setMargins(dp(10), 0, dp(10), 0);
+        dot.setLayoutParams(dotLp);
+        header.addView(dot);
+        TextView t = label(title, 15, C_TEXT, true);
+        header.addView(t);
+        TextView summary = label("", 12, C_MUTED, false);
+        summary.setPadding(dp(10), 0, 0, 0);
+        summary.setSingleLine(true);
+        summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        summary.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        summary.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(summary);
+        LineIconView chevron = new LineIconView(this, LineIconView.CHEVRON,
+                C_MUTED);
+        LinearLayout.LayoutParams clp =
+                new LinearLayout.LayoutParams(dp(20), dp(20));
+        clp.setMargins(dp(8), 0, 0, 0);
+        chevron.setLayoutParams(clp);
+        header.addView(chevron);
+        parent.addView(header);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setVisibility(View.GONE); // pertama buka: semua terlipat
+        parent.addView(body);
+        sectionBodies.put(key, body);
+        sectionSummaries.put(key, summary);
+        sectionChevrons.put(key, chevron);
+        header.setOnClickListener(v -> {
+            sectionUserToggled.add(key);
+            setSectionOpen(key, body.getVisibility() != View.VISIBLE);
+        });
+        return body;
+    }
+
+    private void setSectionOpen(String key, boolean open) {
+        LinearLayout body = sectionBodies.get(key);
+        if (body != null) body.setVisibility(open ? View.VISIBLE : View.GONE);
+        View chevron = sectionChevrons.get(key);
+        if (chevron != null) chevron.setRotation(open ? 90f : 0f);
+    }
+
+    /** Ada file paket ini di HP (lengkap maupun sebagian)? */
+    private boolean modelPresent(AppState.CatalogModel m) {
+        if (AppState.packageBytes(m, modelsDir()) > 0) return true;
+        return m.id.equals(prefs.getString("dl_model_id", ""))
+                && !"idle".equals(prefs.getString("dl_state", "idle"))
+                && !"done".equals(prefs.getString("dl_state", "idle"));
+    }
+
+    private boolean anyPresent(AppState.CatalogModel[] models, String filter,
+                               boolean byTier) {
+        for (AppState.CatalogModel m : models) {
+            if (filter.equals(byTier ? m.tier : m.category) && modelPresent(m)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Keadaan awal Model Local: semua kategori terlipat (termasuk
+     * pertama install/buka). Fungsi ini tidak pernah membuka kategori
+     * sendiri; hanya user (ketuk header / diarahkan dari pemilih
+     * model) yang membuka. Di sini cukup segarkan ringkasan.
+     */
+    private void refreshSectionDefaults() {
+        refreshSectionSummaries();
+    }
+
+    /** Ringkasan header seksi: jumlah terdownload (kosong bila belum ada). */
+    private void refreshSectionSummaries() {
+        String[] cats = {"Chat", AppState.CAT_OMNI, AppState.CAT_TTS,
+                AppState.CAT_T2V, AppState.CAT_T2I, AppState.CAT_I2I,
+                AppState.CAT_I2T, AppState.CAT_V2T};
+        for (String cat : cats) {
+            TextView s = sectionSummaries.get(cat);
+            if (s == null) continue;
+            int n = 0;
+            AppState.CatalogModel[] src = "Chat".equals(cat)
+                    ? AppState.CATALOG
+                    : AppState.CAT_OMNI.equals(cat)
+                    ? AppState.OMNI_CATALOG : AppState.CATEGORY_CATALOG;
+            for (AppState.CatalogModel m : src) {
+                if (("Chat".equals(cat) || cat.equals(m.category))
+                        && AppState.packageComplete(m, modelsDir())) n++;
+            }
+            s.setText(n + " terdownload");
+        }
+    }
+
+    private void buildModelCategories() {
+        catalogStatusViews.clear();
+        catalogCardViews.clear();
+        catalogDownloadBtns.clear();
+        catalogUseBtns.clear();
+        catalogPlayBtns.clear();
+        catalogDeleteBtns.clear();
+
+        // ---- Chat: langsung daftar model, filter chip tingkat ----
+        LinearLayout chat = collapsibleSection(catalogBox, "Chat", "Chat");
+        chat.addView(categoryModelRow("Chat"));
+        addTierFilterRow(chat, "Chat");
+        for (AppState.CatalogModel m : sortedByTier(AppState.CATALOG)) {
+            addCatalogCard(chat, m);
+        }
+        applyTierFilter("Chat");
+
+        // ---- Semua dalam Satu (omni) ----
+        LinearLayout omni = collapsibleSection(catalogBox, AppState.CAT_OMNI, AppState.CAT_OMNI);
+        LinearLayout omniCard = card(); omni.addView(omniCard);
+        omniCard.addView(caption("Chat, gambar, video, suara dalam satu model. "
+                + "Generate gambar/video tetap model khusus."));
+        addTierFilterRow(omni, AppState.CAT_OMNI);
+        for (AppState.CatalogModel m : sortedByTier(AppState.OMNI_CATALOG)) {
+            addCatalogCard(omni, m);
+        }
+        applyTierFilter(AppState.CAT_OMNI);
+
+        // ---- Text to Speech ----
+        LinearLayout ttsBody = collapsibleSection(catalogBox, AppState.CAT_TTS, AppState.CAT_TTS);
+        ttsBody.addView(categoryModelRow(AppState.CAT_TTS));
+        LinearLayout ttsCard = card(); ttsBody.addView(ttsCard);
+        catTtsMeta = caption(""); ttsCard.addView(catTtsMeta);
+        ttsCard.addView(caption("Yang berfungsi sekarang: suara "
+                + "perangkat ini (offline, tanpa download) dan provider "
+                + "TTS cloud."));
+        // Daftar suara perangkat bisa dilipat; default terlipat ringkas.
+        ttsVoiceToggleBtn = button("Suara perangkat", C_SURFACE2, C_TEXT);
+        ttsVoiceToggleBtn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        ttsVoiceToggleBtn.setOnClickListener(v -> {
+            ttsVoiceExpanded = !ttsVoiceExpanded;
+            if (ttsVoiceList != null) {
+                ttsVoiceList.setVisibility(ttsVoiceExpanded
+                        ? View.VISIBLE : View.GONE);
+            }
+            refreshTtsVoiceToggle();
+        });
+        ttsCard.addView(fullWidth(ttsVoiceToggleBtn));
+        ttsVoiceList = new LinearLayout(this);
+        ttsVoiceList.setOrientation(LinearLayout.VERTICAL);
+        ttsVoiceList.setVisibility(View.GONE);
+        ttsCard.addView(ttsVoiceList);
+        rebuildTtsVoiceList();
+        ttsRateLabel = caption(""); ttsCard.addView(ttsRateLabel);
+        ttsCard.addView(ttsSeekBar("tts_rate", ttsRateLabel, "Kecepatan suara"));
+        ttsPitchLabel = caption(""); ttsCard.addView(ttsPitchLabel);
+        ttsCard.addView(ttsSeekBar("tts_pitch", ttsPitchLabel, "Nada suara (pitch)"));
+        LinearLayout ttsRow = row();
+        Button testBtn = button("Tes suara", C_TEXT, Color.BLACK);
+        testBtn.setOnClickListener(v -> speakText(
+                I18n.tr(this, "Halo, ini suara Mz Local Agent."), testBtn));
+        ttsRow.addView(testBtn);
+        Button stopTtsBtn = button("Berhenti", C_SURFACE2, C_TEXT);
+        stopTtsBtn.setOnClickListener(v -> stopTts());
+        ttsRow.addView(stopTtsBtn);
+        equalRow(ttsRow);
+        ttsCard.addView(ttsRow);
+        ttsStatus = caption(""); ttsCard.addView(ttsStatus);
+        // Katalog unduhan Piper: mesin sherpa-onnx (Apache-2.0,
+        // tanpa espeak/GPL) sudah dibundel, jadi setelah download
+        // model langsung bisa dipakai offline (Pakai/Play aktif).
+        LinearLayout ttsWarn = card(); ttsBody.addView(ttsWarn);
+        ttsWarn.addView(caption("Model suara Piper bisa dipakai "
+                + "offline setelah didownload: mesinnya sudah ada di "
+                + "aplikasi. Download suara yang kamu mau, lalu tekan "
+                + "Pakai atau Play untuk mendengar sample-nya."));
+        ttsCatalogToggleBtn = button("", C_SURFACE2, C_TEXT);
+        ttsCatalogToggleBtn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        ttsCatalogToggleBtn.setOnClickListener(v -> {
+            ttsCatalogExpanded = !ttsCatalogExpanded;
+            if (ttsCatalogBox != null) {
+                ttsCatalogBox.setVisibility(ttsCatalogExpanded
+                        ? View.VISIBLE : View.GONE);
+            }
+            refreshTtsCatalogToggle();
+        });
+        ttsWarn.addView(fullWidth(ttsCatalogToggleBtn));
+        refreshTtsCatalogToggle();
+        ttsCatalogBox = new LinearLayout(this);
+        ttsCatalogBox.setOrientation(LinearLayout.VERTICAL);
+        ttsCatalogBox.setVisibility(View.GONE);
+        ttsBody.addView(ttsCatalogBox);
+        addCategoryCatalog(ttsCatalogBox, AppState.CAT_TTS);
+
+        // ---- Text to Video ----
+        LinearLayout t2v = collapsibleSection(catalogBox, AppState.CAT_T2V, AppState.CAT_T2V);
+        t2v.addView(categoryModelRow(AppState.CAT_T2V));
+        catT2vMeta = categoryActionCard(t2v, "Buka di composer",
+                () -> { hidePanels(); setComposerCategory(AppState.CAT_T2V); });
+        addCategoryCatalog(t2v, AppState.CAT_T2V);
+
+        // ---- Text to Image ----
+        LinearLayout t2i = collapsibleSection(catalogBox, AppState.CAT_T2I, AppState.CAT_T2I);
+        t2i.addView(categoryModelRow(AppState.CAT_T2I));
+        catT2iMeta = categoryActionCard(t2i, "Buka di composer",
+                () -> { hidePanels(); setComposerCategory(AppState.CAT_T2I); });
+        addCategoryCatalog(t2i, AppState.CAT_T2I);
+
+        // ---- Image to Image ----
+        LinearLayout i2i = collapsibleSection(catalogBox, AppState.CAT_I2I, AppState.CAT_I2I);
+        i2i.addView(categoryModelRow(AppState.CAT_I2I));
+        catI2iMeta = categoryActionCard(i2i, "Buka di composer",
+                () -> { hidePanels(); setComposerCategory(AppState.CAT_I2I); });
+        addCategoryCatalog(i2i, AppState.CAT_I2I);
+
+        // ---- Image to Text ----
+        LinearLayout i2t = collapsibleSection(catalogBox, AppState.CAT_I2T, AppState.CAT_I2T);
+        i2t.addView(categoryModelRow(AppState.CAT_I2T));
+        LinearLayout i2tCard = card(); i2t.addView(i2tCard);
+        catI2tMeta = caption(""); i2tCard.addView(catI2tMeta);
+        i2tCard.addView(fieldLabel("Model vision cepat"));
+        for (String vm : CategoryLogic.VISION_MODELS) {
+            Button vb = button(vm, C_SURFACE2, C_TEXT);
+            vb.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            vb.setOnClickListener(v -> {
+                ProviderStore.Provider ap =
+                        categoryProvider(AppState.CAT_I2T);
+                if (ap == null) {
+                    Toast.makeText(this, I18n.tr(this,
+                            "Belum ada provider vision. Tambah di menu Provider."),
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                ap.categoryModels.put(AppState.CAT_I2T, vm);
+                ap.categoryModels.put(AppState.CAT_V2T, vm);
+                setCategorySource(AppState.CAT_I2T, "cloud:" + ap.id);
+                setCategorySource(AppState.CAT_V2T, "cloud:" + ap.id);
+                ProviderStore.save(this, providers, activeProviderId);
+                updateStatusForMode();
+                refreshProviderList();
+                refreshCategoryUi();
+                Toast.makeText(this, vm, Toast.LENGTH_SHORT).show();
+            });
+            i2tCard.addView(fullWidth(vb));
+        }
+        Button attachImgBtn = button("Lampirkan gambar", C_TEXT, Color.BLACK);
+        attachImgBtn.setOnClickListener(v -> openCategoryAction(AppState.CAT_I2T));
+        i2tCard.addView(fullWidth(attachImgBtn));
+        addCategoryCatalog(i2t, AppState.CAT_I2T);
+
+        // ---- Video to Text ----
+        LinearLayout v2t = collapsibleSection(catalogBox, AppState.CAT_V2T, AppState.CAT_V2T);
+        v2t.addView(categoryModelRow(AppState.CAT_V2T));
+        LinearLayout v2tCard = card(); v2t.addView(v2tCard);
+        catV2tMeta = caption(""); v2tCard.addView(catV2tMeta);
+        videoTextPromptField = field("Pertanyaan untuk video…", false, true);
+        v2tCard.addView(videoTextPromptField);
+        Button pickVideoBtn = button("Pilih video & jelaskan", C_TEXT, Color.BLACK);
+        pickVideoBtn.setOnClickListener(v -> pickVideoForText());
+        v2tCard.addView(fullWidth(pickVideoBtn));
+        addCategoryCatalog(v2t, AppState.CAT_V2T);
+
+        refreshSectionDefaults();
+        refreshCatalogUi();
+    }
+
+    /** Kartu aksi ringkas kategori: satu baris meta + satu tombol. */
+    private TextView categoryActionCard(LinearLayout parent, String btnText,
+                                        Runnable action) {
+        LinearLayout card = card();
+        parent.addView(card);
+        TextView meta = caption("");
+        card.addView(meta);
+        Button btn = button(btnText, C_SURFACE2, C_TEXT);
+        btn.setOnClickListener(v -> action.run());
+        card.addView(fullWidth(btn));
+        return meta;
+    }
+
+    private void addCategoryCatalog(LinearLayout c, String category) {
+        addTierFilterRow(c, category);
+        java.util.List<AppState.CatalogModel> models =
+                new java.util.ArrayList<>();
+        for (AppState.CatalogModel m : AppState.CATEGORY_CATALOG) {
+            if (category.equals(m.category)) models.add(m);
+        }
+        for (AppState.CatalogModel m : sortedByTier(
+                models.toArray(new AppState.CatalogModel[0]))) {
+            addCatalogCard(c, m);
+        }
+        applyTierFilter(category);
+    }
+
+    /** Urut tingkat Ringan..Uncensored, lalu ukuran paket. */
+    private AppState.CatalogModel[] sortedByTier(
+            AppState.CatalogModel[] models) {
+        AppState.CatalogModel[] out = models.clone();
+        java.util.Arrays.sort(out, (a, b) -> {
+            int d = Integer.compare(tierRank(a.tier), tierRank(b.tier));
+            return d != 0 ? d : Long.compare(a.size, b.size);
+        });
+        return out;
+    }
+
+    private int tierRank(String tier) {
+        if ("Ringan".equals(tier)) return 0;
+        if ("Seimbang".equals(tier)) return 1;
+        if ("Berat".equals(tier)) return 2;
+        if ("Eksperimental".equals(tier)) return 3;
+        if ("Uncensored".equals(tier)) return 4;
+        return 5;
+    }
+
+    /** Baris chip filter tingkat satu baris untuk satu kategori. */
+    private void addTierFilterRow(LinearLayout parent, String category) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(row);
+        parent.addView(scroll);
+        tierFilterRows.put(category, row);
+        tierFilters.putIfAbsent(category, "Semua");
+        rebuildTierFilterChips(category);
+    }
+
+    private SeekBar ttsSeekBar(String prefKey, TextView labelView, String labelText) {
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(150); // 50%..200%
+        int percent = CategoryLogic.clampPercent(prefs.getInt(prefKey, 100));
+        bar.setProgress(percent - 50);
+        bar.setProgressTintList(ColorStateList.valueOf(C_ACCENT));
+        bar.setThumbTintList(ColorStateList.valueOf(C_TEXT));
+        bar.setMinimumHeight(dp(48));
+        labelView.setText(I18n.tr(this, labelText) + ": "
+                + String.format(Locale.US, "%.2f×", percent / 100f));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                int pct = CategoryLogic.clampPercent(progress + 50);
+                labelView.setText(I18n.tr(MainActivity.this, labelText) + ": "
+                        + String.format(Locale.US, "%.2f×", pct / 100f));
+                if (fromUser) prefs.edit().putInt(prefKey, pct).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) { applyTtsSettings(); }
+        });
+        return bar;
+    }
+
+    /** Meta satu baris per kategori (model/provider yang jalan sekarang). */
+    private void refreshCategoryUi() {
+        if (catT2iMeta == null) return;
+        catT2iMeta.setText(categorySourceLabel(AppState.CAT_T2I));
+        catI2iMeta.setText(categorySourceLabel(AppState.CAT_I2I));
+        catT2vMeta.setText(categorySourceLabel(AppState.CAT_T2V));
+        catI2tMeta.setText(categorySourceLabel(AppState.CAT_I2T));
+        catTtsMeta.setText(categorySourceLabel(AppState.CAT_TTS));
+        catV2tMeta.setText(categorySourceLabel(AppState.CAT_V2T)
+                + " · frame video");
+        refreshCategoryModelRows();
+    }
+
+    /** Aksi jalur berfungsi sekarang per kategori. */
+    private void openCategoryAction(String category) {
+        if (AppState.CAT_T2I.equals(category)
+                || AppState.CAT_I2I.equals(category)
+                || AppState.CAT_T2V.equals(category)) {
+            hidePanels();
+            setComposerCategory(category);
+        }
+        else if (AppState.CAT_I2T.equals(category)) {
+            if (currentMode == 1) setMode(0);
+            hidePanels();
+            pickAttachImage();
+        } else if (AppState.CAT_TTS.equals(category)) {
+            speakText(I18n.tr(this, "Halo, ini suara Mz Local Agent. Tombol "
+                    + "Dengarkan ada di tiap pesan asisten."), null);
+        } else if (AppState.CAT_V2T.equals(category)) {
+            pickVideoForText();
+        }
     }
 
     private View buildAgentPanel() {
@@ -2042,39 +3378,37 @@ public class MainActivity extends Activity {
 
     // ================= pengaturan =================
     private void loadSettingsIntoUi() {
-        currentPreset = prefs.getInt("preset", 0);
-        presetSpinner.setSelection(currentPreset);
-        loadPresetFields(currentPreset);
+        // Migrasi sekali dari preset lama (base/model/key tidak hilang).
+        providers.clear();
+        providers.addAll(ProviderStore.load(this));
+        activeProviderId = ProviderStore.activeId(this);
+        ProviderStore.Provider loadedActive =
+                ProviderStore.find(providers, activeProviderId);
+        if (loadedActive == null || !loadedActive.can("Chat")) {
+            ProviderStore.Provider firstChat = firstCapableProvider("Chat");
+            activeProviderId = firstChat == null ? null : firstChat.id;
+        }
+        sanitizeCategoryCloudSources();
+        providersLoaded = true;
         systemField.setText(prefs.getString("system",
                 "Kamu asisten AI yang membantu. Jawab dalam Bahasa Indonesia yang jelas dan ramah, "
                         + "kecuali user meminta bahasa lain."));
         tempField.setText(prefs.getString("temperature", "0.7"));
         currentMode = prefs.getInt("mode", 0);
+        refreshProviderList();
         updateStatusForMode();
     }
 
-    private void loadPresetFields(int preset) {
-        baseField.setText(prefs.getString("base_" + preset, PRESET_BASE[preset]));
-        modelField.setText(prefs.getString("model_" + preset, PRESET_MODEL[preset]));
-        keyField.setText(CryptoStore.decrypt(prefs.getString("apikey_" + preset, "")));
-    }
-
-    private void savePresetFields(int preset) {
-        prefs.edit()
-                .putString("base_" + preset, baseField.getText().toString().trim())
-                .putString("model_" + preset, modelField.getText().toString().trim())
-                .putString("apikey_" + preset,
-                        CryptoStore.encrypt(keyField.getText().toString().trim()))
-                .apply();
-    }
-
     private void saveAllSettings() {
-        savePresetFields(currentPreset);
+        if (providersLoaded) {
+            ProviderStore.save(this, providers, activeProviderId);
+        }
         prefs.edit()
-                .putInt("preset", currentPreset)
                 .putInt("mode", currentMode)
-                .putString("system", systemField.getText().toString())
-                .putString("temperature", tempField.getText().toString().trim())
+                .putString("system", systemField == null ? ""
+                        : systemField.getText().toString())
+                .putString("temperature", tempField == null ? "0.7"
+                        : tempField.getText().toString().trim())
                 .apply();
     }
 
@@ -2088,7 +3422,12 @@ public class MainActivity extends Activity {
     }
 
     private void updateStatusForMode() {
-        if (modeChip != null) {
+        if (modeChip != null && !"Chat".equals(composerCategory)) {
+            // Chip model mengikuti kategori aktif (Cloud/Local-nya).
+            String label = categorySourceLabel(composerCategory);
+            if (label.length() > 34) label = label.substring(0, 33) + "…";
+            modeChip.setText(label);
+        } else if (modeChip != null) {
             if (currentMode == 1) {
                 File f = currentModelFile();
                 AppState.CatalogModel cm = f.exists()
@@ -2099,11 +3438,15 @@ public class MainActivity extends Activity {
                 if (name.length() > 26) name = name.substring(0, 25) + "…";
                 modeChip.setText("Local · " + name);
             } else {
-                String model = modelField == null ? ""
-                        : modelField.getText().toString().trim();
-                if (model.length() > 24) model = model.substring(0, 23) + "…";
-                modeChip.setText(PRESET_NAMES[currentPreset]
-                        + (model.isEmpty() ? "" : " · " + model));
+                ProviderStore.Provider ap = activeProvider();
+                if (ap == null) {
+                    modeChip.setText(I18n.tr(this, "Belum ada provider"));
+                } else {
+                    String model = ap.model;
+                    if (model.length() > 24) model = model.substring(0, 23) + "…";
+                    modeChip.setText(ap.name
+                            + (model.isEmpty() ? "" : " · " + model));
+                }
             }
         }
         if (statusText == null) return;
@@ -2112,36 +3455,6 @@ public class MainActivity extends Activity {
         } else if (statusText.getText().toString().startsWith("Model local belum ada")) {
             setStatusText(I18n.tr(this, ""));
         }
-    }
-
-    private void fetchModels() {
-        saveAllSettings();
-        String base = baseField.getText().toString();
-        String key = keyField.getText().toString();
-        setStatusText(I18n.tr(this, "Mengambil daftar model dari " + ApiClient.normalizeBase(base) + " …"));
-        new Thread(() -> {
-            try {
-                List<String> models = new ApiClient().fetchModels(base, key);
-                runOnUiThread(() -> {
-                    setStatusText(I18n.tr(this, "Dapat " + models.size() + " model. Pilih salah satu:"));
-                    String[] arr = models.toArray(new String[0]);
-                    dialog()
-                            .setTitle("Pilih model (" + arr.length + ")")
-                            .setItems(arr, (d, which) -> {
-                                modelField.setText(arr[which]);
-                                saveAllSettings();
-                                updateStatusForMode();
-                            })
-                            .setNegativeButton("Batal", null)
-                            .show();
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    setStatusText(I18n.tr(this, "Gagal ambil model."));
-                    showError("Gagal mengambil daftar model:\n" + friendlyError(e));
-                });
-            }
-        }).start();
     }
 
     private String friendlyError(Exception e) {
@@ -2425,7 +3738,8 @@ public class MainActivity extends Activity {
         TextView hi = label("Mau mulai dari mana?", 20, C_TEXT, true);
         box.addView(hi);
         TextView body = label("Tulis pesan di bawah, atau lampirkan file dan foto "
-                + "lewat tombol +. Mode cloud, local, dan media ada di menu.",
+                + "lewat tombol +. Kategori (chat, suara, gambar, video) dipilih "
+                + "di sebelah tombol +.",
                 14, C_MUTED, false);
         body.setLineSpacing(0, 1.3f);
         body.setPadding(0, dp(8), 0, 0);
@@ -2462,8 +3776,36 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(2), dp(4), dp(2), dp(4));
         bubble.setLayoutParams(lp);
-        wrap.addView(bubble);
+        if (user) {
+            wrap.addView(bubble);
+        } else {
+            // Pesan asisten: bubble + tombol Dengarkan (TTS perangkat).
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.addView(bubble);
+            Button listen = button("Dengarkan", Color.TRANSPARENT, C_MUTED);
+            listen.setTextSize(12);
+            listen.setMinHeight(dp(44));
+            listen.setPadding(dp(12), dp(4), dp(12), dp(4));
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            llp.setMargins(dp(6), 0, 0, dp(2));
+            listen.setLayoutParams(llp);
+            listen.setOnClickListener(v -> speakText(
+                    bubble.getText() == null ? "" : bubble.getText().toString(),
+                    listen));
+            col.addView(listen);
+            wrap.addView(col);
+        }
         chatBox.addView(wrap);
+        if (!user) {
+            String[] result = MediaResultLogic.parseResult(text);
+            if (result != null) {
+                File f = new File(AppState.mediaDir(this), result[1]);
+                if (f.exists()) addMediaBubble(f);
+            }
+        }
         return bubble;
     }
 
@@ -2494,6 +3836,1665 @@ public class MainActivity extends Activity {
         if (chatScroll == null) return;
         if (!KeyboardLayoutLogic.shouldAutoScroll(chatPinnedToBottom, false)) return;
         chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    // ================= Text to Speech bawaan perangkat =================
+    /** Siapkan TTS perangkat (lazy). Bahasa mengikuti pengaturan UI. */
+    private void ensureTts() {
+        if (tts != null || ttsInitStarted) return;
+        ttsInitStarted = true;
+        try {
+            tts = new TextToSpeech(this, status -> {
+                ttsReady = status == TextToSpeech.SUCCESS;
+                runOnUiThread(() -> {
+                    if (ttsReady) {
+                        applyTtsSettings();
+                        populateTtsVoices();
+                        if (ttsStatus != null) ttsStatus.setText(I18n.tr(this,
+                                "TTS bawaan perangkat siap. Kualitas suara tergantung "
+                                        + "mesin TTS dan data suara di HP ini."));
+                    } else if (ttsStatus != null) {
+                        ttsStatus.setText(I18n.tr(this,
+                                "TTS bawaan perangkat tidak tersedia di HP ini. "
+                                        + "Cek pengaturan Text-to-speech di sistem."));
+                    }
+                    refreshCategoryUi();
+                });
+            });
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String utteranceId) {}
+                @Override public void onDone(String utteranceId) {
+                    onTtsFileUtterance(utteranceId, false);
+                    if (utteranceId != null && utteranceId.startsWith("mz-sample-")) {
+                        runOnUiThread(() -> {
+                            if (sampleBtn != null) {
+                                sampleBtn.setText(I18n.tr(MainActivity.this,
+                                        "Putar sample"));
+                                sampleBtn = null;
+                            }
+                            applyTtsSettings();
+                        });
+                    }
+                    if (utteranceId != null && utteranceId.equals(speakingUtteranceId)) {
+                        runOnUiThread(() -> resetSpeakingButton());
+                    }
+                }
+                @Override public void onError(String utteranceId) {
+                    onTtsFileUtterance(utteranceId, true);
+                    if (utteranceId != null && utteranceId.equals(speakingUtteranceId)) {
+                        runOnUiThread(() -> resetSpeakingButton());
+                    }
+                }
+                @Override public void onStop(String utteranceId, boolean interrupted) {
+                    onTtsFileUtterance(utteranceId, true);
+                    if (utteranceId != null && utteranceId.equals(speakingUtteranceId)) {
+                        runOnUiThread(() -> resetSpeakingButton());
+                    }
+                }
+            });
+        } catch (Exception e) {
+            ttsReady = false;
+            if (ttsStatus != null) ttsStatus.setText(I18n.tr(this,
+                    "TTS bawaan perangkat tidak tersedia di HP ini."));
+        }
+    }
+
+    private Locale ttsLocale() {
+        return I18n.ID.equals(I18n.lang(this))
+                ? new Locale("id", "ID") : Locale.US;
+    }
+
+    private void applyTtsSettings() {
+        if (!ttsReady || tts == null) return;
+        try {
+            int langResult = tts.setLanguage(ttsLocale());
+            if ((langResult == TextToSpeech.LANG_MISSING_DATA
+                    || langResult == TextToSpeech.LANG_NOT_SUPPORTED)
+                    && ttsStatus != null) {
+                ttsStatus.setText(I18n.tr(this,
+                        "Data suara untuk bahasa UI belum ada di HP ini; "
+                                + "memakai suara bawaan mesin TTS. Unduh data suara "
+                                + "di pengaturan Text-to-speech sistem bila perlu."));
+            }
+            tts.setSpeechRate(CategoryLogic.percentToRate(prefs.getInt("tts_rate", 100)));
+            tts.setPitch(CategoryLogic.percentToRate(prefs.getInt("tts_pitch", 100)));
+            String savedVoice = prefs.getString("tts_voice", "");
+            if (!savedVoice.isEmpty() && tts.getVoices() != null) {
+                for (Voice v : tts.getVoices()) {
+                    if (savedVoice.equals(v.getName())) { tts.setVoice(v); break; }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void populateTtsVoices() {
+        if (tts == null) return;
+        ttsVoices.clear();
+        try {
+            java.util.Set<Voice> voices = tts.getVoices();
+            if (voices != null) {
+                for (Voice v : voices) {
+                    if (v.getLocale() == null
+                            || v.isNetworkConnectionRequired()) continue;
+                    String lang = v.getLocale().getLanguage();
+                    // Suara Indonesia + English (bahasa katalog TTS).
+                    if ("id".equals(lang) || "in".equals(lang)
+                            || "en".equals(lang)) {
+                        ttsVoices.add(v);
+                    }
+                }
+                ttsVoices.sort((a, b) -> {
+                    int byLang = a.getLocale().getLanguage()
+                            .compareTo(b.getLocale().getLanguage());
+                    return byLang != 0 ? byLang
+                            : a.getName().compareToIgnoreCase(b.getName());
+                });
+            }
+        } catch (Exception ignored) {}
+        rebuildTtsVoiceList();
+    }
+
+    /**
+     * Daftar suara perangkat dengan nama manusiawi
+     * ("Indonesia — Suara 1"); nama teknis mesin hanya kecil di bawah
+     * nama. Tiap suara ada tombol Putar sample.
+     */
+    private void rebuildTtsVoiceList() {
+        if (ttsVoiceList == null) return;
+        ttsVoiceList.removeAllViews();
+        String saved = prefs.getString("tts_voice", "");
+        ttsVoiceList.addView(ttsVoiceRow(
+                I18n.tr(this, "Suara bawaan perangkat"),
+                I18n.tr(this, "Pilihan otomatis mesin TTS HP"),
+                saved.isEmpty(),
+                () -> {
+                    prefs.edit().remove("tts_voice").apply();
+                    if (ttsReady && tts != null) {
+                        try { tts.setVoice(null); } catch (Exception ignored) {}
+                    }
+                    rebuildTtsVoiceList();
+                },
+                btn -> speakVoiceSample(null, ttsLocale().getLanguage(), btn)));
+        if (ttsVoices.isEmpty()) {
+            ttsVoiceList.addView(caption(ttsReady
+                    ? "Tidak ada suara offline Indonesia/English terdeteksi "
+                            + "di mesin TTS HP ini."
+                    : "Memuat daftar suara perangkat…"));
+            refreshTtsVoiceToggle();
+            return;
+        }
+        java.util.Map<String, Integer> counter = new java.util.HashMap<>();
+        for (Voice voice : ttsVoices) {
+            String lang = voice.getLocale().getLanguage();
+            int index = counter.containsKey(lang) ? counter.get(lang) + 1 : 1;
+            counter.put(lang, index);
+            String human = CategoryLogic.voiceDisplayName(lang, index);
+            ttsVoiceList.addView(ttsVoiceRow(human, voice.getName(),
+                    voice.getName().equals(saved),
+                    () -> {
+                        prefs.edit().putString("tts_voice", voice.getName())
+                                .apply();
+                        if (ttsReady && tts != null) {
+                            try { tts.setVoice(voice); }
+                            catch (Exception ignored) {}
+                        }
+                        rebuildTtsVoiceList();
+                    },
+                    btn -> speakVoiceSample(voice, lang, btn)));
+        }
+        refreshTtsVoiceToggle();
+    }
+
+    private void refreshTtsVoiceToggle() {
+        if (ttsVoiceToggleBtn == null) return;
+        int n = ttsVoices == null ? 0 : ttsVoices.size();
+        String saved = prefs.getString("tts_voice", "");
+        String current = saved.isEmpty() ? "Suara bawaan perangkat" : saved;
+        ttsVoiceToggleBtn.setText(I18n.tr(this, "Suara perangkat ("
+                + n + " suara) · Dipakai: " + current
+                + (ttsVoiceExpanded ? "  ▾" : "  ▸")));
+    }
+
+    private void refreshTtsCatalogToggle() {
+        if (ttsCatalogToggleBtn == null) return;
+        int n = 0;
+        for (AppState.CatalogModel m : AppState.CATEGORY_CATALOG) {
+            if (AppState.CAT_TTS.equals(m.category)) n++;
+        }
+        ttsCatalogToggleBtn.setText(I18n.tr(this,
+                "Model suara Piper (" + n + ")"
+                        + (ttsCatalogExpanded ? "  ▾" : "  ▸")));
+    }
+
+    private interface SampleClick { void run(Button btn); }
+
+    private View ttsVoiceRow(String title, String subtitle, boolean selected,
+                             Runnable onSelect, SampleClick onSample) {
+        LinearLayout r = row();
+        r.setMinimumHeight(dp(56));
+        r.setPadding(dp(4), dp(6), dp(4), dp(6));
+        if (selected) r.setBackground(rounded(C_SURFACE2, 12));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        texts.addView(label(title + (selected ? "  ·  Dipakai" : ""),
+                14, C_TEXT, selected));
+        TextView sub = label(subtitle, 11, C_MUTED, false);
+        sub.setPadding(0, dp(2), 0, 0);
+        texts.addView(sub);
+        r.addView(texts);
+        Button sample = button("Putar sample", C_SURFACE2, C_TEXT);
+        sample.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        sample.setOnClickListener(v -> onSample.run(sample));
+        r.addView(sample);
+        r.setOnClickListener(v -> onSelect.run());
+        return r;
+    }
+
+    /** Putar kalimat contoh dengan suara perangkat tertentu. */
+    private void speakVoiceSample(Voice voice, String language, Button btn) {
+        if (btn != null && btn == sampleBtn) {
+            stopTts();
+            btn.setText(I18n.tr(this, "Putar sample"));
+            sampleBtn = null;
+            applyTtsSettings();
+            return;
+        }
+        ensureTts();
+        if (!ttsReady || tts == null) {
+            pollHandler.postDelayed(() -> {
+                if (ttsReady) {
+                    populateTtsVoices();
+                    speakVoiceSample(voice, language, btn);
+                } else {
+                    Toast.makeText(this, I18n.tr(this,
+                            "TTS bawaan perangkat belum siap di HP ini."),
+                            Toast.LENGTH_LONG).show();
+                }
+            }, 700);
+            return;
+        }
+        try {
+            Locale locale = voice != null && voice.getLocale() != null
+                    ? voice.getLocale()
+                    : "en".equals(language) ? Locale.US
+                    : new Locale("id", "ID");
+            tts.setLanguage(locale);
+            if (voice != null) tts.setVoice(voice);
+            tts.setSpeechRate(CategoryLogic.percentToRate(
+                    prefs.getInt("tts_rate", 100)));
+            tts.setPitch(CategoryLogic.percentToRate(
+                    prefs.getInt("tts_pitch", 100)));
+        } catch (Exception ignored) {}
+        if (sampleBtn != null) {
+            sampleBtn.setText(I18n.tr(this, "Putar sample"));
+        }
+        sampleBtn = btn;
+        if (btn != null) btn.setText(I18n.tr(this, "Berhenti"));
+        tts.speak(ModelSampleLogic.TTS_SAMPLE_TEXT,
+                TextToSpeech.QUEUE_FLUSH, null,
+                "mz-sample-" + (++ttsSeq));
+    }
+
+    /**
+     * Play model TTS local: langsung generate/mengucapkan persis
+     * "hai aku ai agent mu siap melayani" dengan suara model Piper
+     * itu lewat sherpa-onnx, bukan file contoh statis.
+     */
+    private void playLocalTtsModel(AppState.CatalogModel m, Button btn) {
+        if (!AppState.packageComplete(m, modelsDir())) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Download paket " + m.name + " dulu sampai lengkap."),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (btn != null) {
+            btn.setEnabled(false);
+            btn.setText(I18n.tr(this, "Membuat audio…"));
+        }
+        float speed = CategoryLogic.percentToRate(
+                prefs.getInt("tts_rate", 100));
+        new Thread(() -> {
+            File out = new File(getCacheDir(),
+                    "piper-sample-" + m.id + ".wav");
+            String fail = null;
+            try {
+                PiperTtsEngine.synthesize(this, m, modelsDir(),
+                        ModelSampleLogic.TTS_SAMPLE_TEXT, speed, out);
+            } catch (Throwable e) {
+                fail = e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage();
+            }
+            final String failMsg = fail;
+            runOnUiThread(() -> {
+                if (btn != null) {
+                    btn.setEnabled(true);
+                    btn.setText(I18n.tr(this, "Play"));
+                }
+                if (failMsg != null) {
+                    showError("Play " + m.name + " gagal: " + failMsg);
+                    return;
+                }
+                toggleAudioFile(out, btn);
+            });
+        }).start();
+    }
+
+    private void resetSpeakingButton() {
+        if (speakingBtn != null) {
+            speakingBtn.setText(I18n.tr(this, "Dengarkan"));
+            speakingBtn = null;
+        }
+        speakingUtteranceId = null;
+    }
+
+    /** Berhenti membaca (pesan lain / keluar aplikasi / tombol Berhenti). */
+    private void stopTts() {
+        if (tts != null) {
+            try { tts.stop(); } catch (Exception ignored) {}
+        }
+        resetSpeakingButton();
+    }
+
+    /**
+     * Baca teks dengan TTS perangkat. Pesan lain yang didengarkan
+     * menghentikan yang sebelumnya (QUEUE_FLUSH). Tombol yang sama
+     * berfungsi sebagai Berhenti.
+     */
+    private void speakText(String rawText, Button btn) {
+        if (ttsFileChunks != null) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Audio sebelumnya masih dibuat, tunggu sebentar."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (btn != null && btn == speakingBtn) {
+            stopTts();
+            return;
+        }
+        String text = CategoryLogic.cleanForSpeech(rawText);
+        if (text.isEmpty()
+                || text.startsWith("Agent mengetik")
+                || text.startsWith("Agent is typing")
+                || "…".equals(text)) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Belum ada jawaban untuk didengarkan."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ensureTts();
+        if (!ttsReady || tts == null) {
+            // Mesin sedang disiapkan: coba sekali lagi sebentar lagi.
+            pollHandler.postDelayed(() -> {
+                if (ttsReady) speakText(rawText, btn);
+                else Toast.makeText(this, I18n.tr(this,
+                        "TTS bawaan perangkat belum siap di HP ini."),
+                        Toast.LENGTH_LONG).show();
+            }, 700);
+            return;
+        }
+        applyTtsSettings();
+        resetSpeakingButton();
+        speakingBtn = btn;
+        if (btn != null) btn.setText(I18n.tr(this, "Berhenti"));
+        List<String> chunks = CategoryLogic.speechChunks(text, 3200);
+        String baseId = "mz-tts-" + (++ttsSeq);
+        speakingUtteranceId = baseId + "-" + (chunks.size() - 1);
+        for (int i = 0; i < chunks.size(); i++) {
+            tts.speak(chunks.get(i),
+                    i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
+                    null, baseId + "-" + i);
+        }
+    }
+
+    // ---- Text to Speech jadi file audio di percakapan ----
+    private List<String> ttsFileChunks;
+    private List<File> ttsFileParts;
+    private int ttsFileIndex = 0;
+    private String ttsFileConvId;
+    private TextView ttsFileBubble;
+    private String ttsFileBaseId;
+
+    /**
+     * Kategori Text to Speech: sintesis ke file WAV (synthesizeToFile)
+     * di folder media, lalu nempel di chat sebagai file audio yang
+     * bisa diputar/disimpan/dibagikan + masuk Galeri/backup.
+     * Teks panjang dipotong per potongan lalu WAV-nya digabung.
+     */
+    private void synthesizeTtsToChat(String rawText, String displayText) {
+        String text = CategoryLogic.cleanForSpeech(rawText);
+        if (text.isEmpty()) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Belum ada teks untuk dijadikan audio."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (ttsFileChunks != null) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Audio sebelumnya masih dibuat, tunggu sebentar."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String ttsSource = categorySource(AppState.CAT_TTS);
+        if (ttsSource.startsWith("cloud:")) {
+            ProviderStore.Provider prov = categoryProvider(AppState.CAT_TTS);
+            if (prov == null) {
+                offerSuitableModel(AppState.CAT_TTS,
+                        "Belum ada provider TTS cloud yang mampu");
+                return;
+            }
+            if (providerKeyEmpty(prov)) {
+                dialog().setTitle("API key kosong")
+                        .setMessage("Isi API key " + prov.name + " dulu.")
+                        .setPositiveButton("Edit provider", (d, w) ->
+                                showProviderEdit(prov.copy(), false))
+                        .setNegativeButton("Batal", null)
+                        .show();
+                return;
+            }
+            Runnable go = () -> synthesizeCloudTtsToChat(prov, text, displayText);
+            if (mediaCostCheck != null && mediaCostCheck.isChecked()) {
+                dialog().setTitle("Konfirmasi biaya")
+                        .setMessage("TTS cloud lewat " + prov.name + " ("
+                                + prov.modelFor(AppState.CAT_TTS) + ").\n"
+                                + "Kuota: "
+                                + ProviderCatalog.quotaNote(prov.kind)
+                                + "\n\nLanjut?")
+                        .setPositiveButton("Lanjut", (d, w) -> go.run())
+                        .setNegativeButton("Batal", null)
+                        .show();
+            } else {
+                go.run();
+            }
+            return;
+        }
+        if (ttsSource.startsWith("local:")
+                && !"local:device".equals(ttsSource)) {
+            AppState.CatalogModel piper = null;
+            for (AppState.CatalogModel c : AppState.allCatalog()) {
+                if (c.id.equals(ttsSource.substring(6))) { piper = c; break; }
+            }
+            if (piper != null && piper.engineReady
+                    && AppState.packageComplete(piper, modelsDir())) {
+                synthesizePiperTtsToChat(piper, text, displayText);
+                return;
+            }
+            Toast.makeText(this, I18n.tr(this,
+                    "Model Piper belum lengkap, memakai TTS bawaan "
+                            + "perangkat."),
+                    Toast.LENGTH_LONG).show();
+            setCategorySource(AppState.CAT_TTS, "local:device");
+        }
+        ensureTts();
+        if (!ttsReady || tts == null) {
+            pollHandler.postDelayed(() -> {
+                if (ttsReady) synthesizeTtsToChat(rawText, displayText);
+                else Toast.makeText(this, I18n.tr(this,
+                        "TTS bawaan perangkat belum siap di HP ini."),
+                        Toast.LENGTH_LONG).show();
+            }, 700);
+            return;
+        }
+        stopTts();
+        stopAudioFile();
+        applyTtsSettings();
+        // Local TTS suara perangkat; Piper ditangani di atas.
+        final String convId = activeConversationId;
+        history.add(new String[]{"user", displayText});
+        ConversationStore.appendMessage(this, convId, "user", displayText);
+        addBubble("user", displayText);
+        ttsFileBubble = addBubble("assistant",
+                I18n.tr(this, "Membuat audio…"));
+        scrollToBottom();
+        ttsFileConvId = convId;
+        ttsFileChunks = CategoryLogic.speechChunks(text, 3000);
+        ttsFileParts = new ArrayList<>();
+        ttsFileIndex = 0;
+        ttsFileBaseId = "mz-ttsfile-" + (++ttsSeq);
+        synthesizeNextTtsChunk();
+    }
+
+    /** TTS Piper offline: hasil WAV ditempel ke chat + Galeri. */
+    private void synthesizePiperTtsToChat(AppState.CatalogModel piper,
+                                          String text, String displayText) {
+        if (mediaBusy) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Media sedang diproses, tunggu sebentar"),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        stopTts();
+        stopAudioFile();
+        final String convId = activeConversationId;
+        history.add(new String[]{"user", displayText});
+        ConversationStore.appendMessage(this, convId, "user", displayText);
+        addBubble("user", displayText);
+        TextView bubble = addBubble("assistant",
+                I18n.tr(this, "Membuat audio via " + piper.name + "…"));
+        scrollToBottom();
+        mediaBusy = true;
+        float speed = CategoryLogic.percentToRate(
+                prefs.getInt("tts_rate", 100));
+        new Thread(() -> {
+            File saved = null;
+            String fail = null;
+            try {
+                String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss",
+                        Locale.US).format(new Date());
+                saved = new File(AppState.mediaDir(this),
+                        "audio-" + stamp + ".wav");
+                PiperTtsEngine.synthesize(this, piper, modelsDir(),
+                        text, speed, saved);
+            } catch (Throwable e) {
+                fail = e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage();
+                if (saved != null) saved.delete();
+                saved = null;
+            }
+            final File out = saved;
+            final String failMsg = fail;
+            runOnUiThread(() -> {
+                mediaBusy = false;
+                if (out == null) {
+                    String msg = I18n.tr(this, "Membuat file audio gagal: ")
+                            + failMsg;
+                    ConversationStore.appendMessage(this, convId,
+                            "assistant", msg);
+                    if (convId != null && convId.equals(activeConversationId)) {
+                        bubble.setText(msg);
+                        history.add(new String[]{"assistant", msg});
+                    }
+                    return;
+                }
+                lastMediaFile = out;
+                String doneText = MediaResultLogic.resultText(
+                        MediaResultLogic.KIND_AUDIO, out.getName());
+                ConversationStore.appendMessage(this, convId,
+                        "assistant", doneText);
+                if (convId != null && convId.equals(activeConversationId)) {
+                    bubble.setText(doneText);
+                    history.add(new String[]{"assistant", doneText});
+                    addMediaBubble(out);
+                    scrollToBottomIfPinned();
+                }
+                refreshConversationList();
+            });
+        }).start();
+    }
+
+    /** TTS cloud: chunk, gabung WAV/MP3, tempel ke chat + Galeri. */
+    private void synthesizeCloudTtsToChat(ProviderStore.Provider prov,
+                                          String text, String displayText) {
+        if (mediaBusy) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Media sedang diproses, tunggu sebentar"),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        stopTts();
+        stopAudioFile();
+        final String convId = activeConversationId;
+        history.add(new String[]{"user", displayText});
+        ConversationStore.appendMessage(this, convId, "user", displayText);
+        addBubble("user", displayText);
+        TextView bubble = addBubble("assistant",
+                I18n.tr(this, "Membuat audio via " + prov.name + "…"));
+        scrollToBottom();
+        mediaBusy = true;
+        String key = ProviderStore.key(this, prov);
+        new Thread(() -> {
+            File saved = null;
+            String fail = null;
+            try {
+                java.util.List<byte[]> parts = new java.util.ArrayList<>();
+                String ext = "mp3";
+                for (String chunk : CategoryLogic.speechChunks(text, 2500)) {
+                    MediaApi.AudioResult audio = MediaApi.synthesizeSpeech(
+                            prov.kind, prov.base, key,
+                            prov.modelFor(AppState.CAT_TTS), prov.voice, chunk);
+                    parts.add(audio.bytes);
+                    ext = audio.extension;
+                }
+                byte[] merged;
+                if ("wav".equals(ext)) {
+                    merged = MediaResultLogic.mergeWav(parts);
+                    if (merged == null) {
+                        throw new Exception("hasil WAV cloud tidak dikenal");
+                    }
+                } else {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    for (byte[] part : parts) bos.write(part);
+                    merged = bos.toByteArray();
+                }
+                saved = saveSampleFile("audio", ext, merged);
+            } catch (Exception e) {
+                fail = friendlyError(e);
+            }
+            final File out = saved;
+            final String failMsg = fail;
+            runOnUiThread(() -> {
+                mediaBusy = false;
+                if (out == null) {
+                    String msg = I18n.tr(this, "TTS cloud gagal: ") + failMsg;
+                    ConversationStore.appendMessage(this, convId,
+                            "assistant", msg);
+                    if (convId != null && convId.equals(activeConversationId)) {
+                        bubble.setText(msg);
+                        history.add(new String[]{"assistant", msg});
+                    }
+                    return;
+                }
+                lastMediaFile = out;
+                String doneText = MediaResultLogic.resultText(
+                        MediaResultLogic.KIND_AUDIO, out.getName());
+                ConversationStore.appendMessage(this, convId,
+                        "assistant", doneText);
+                if (convId != null && convId.equals(activeConversationId)) {
+                    bubble.setText(doneText);
+                    history.add(new String[]{"assistant", doneText});
+                    addMediaBubble(out);
+                    scrollToBottomIfPinned();
+                }
+                refreshConversationList();
+            });
+        }).start();
+    }
+
+    private void synthesizeNextTtsChunk() {
+        if (ttsFileChunks == null) return;
+        if (ttsFileIndex >= ttsFileChunks.size()) {
+            finishTtsFile(null);
+            return;
+        }
+        File part = new File(getCacheDir(),
+                ttsFileBaseId + "-" + ttsFileIndex + ".wav");
+        ttsFileParts.add(part);
+        int result;
+        try {
+            result = tts.synthesizeToFile(ttsFileChunks.get(ttsFileIndex),
+                    null, part, ttsFileBaseId + "-" + ttsFileIndex);
+        } catch (Exception e) {
+            result = TextToSpeech.ERROR;
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            finishTtsFile("Mesin TTS menolak sintesis ke file di HP ini.");
+        }
+    }
+
+    /** Dipanggil listener utterance untuk id mz-ttsfile-*. */
+    private void onTtsFileUtterance(String utteranceId, boolean error) {
+        if (ttsFileBaseId == null || utteranceId == null
+                || !utteranceId.startsWith(ttsFileBaseId)) return;
+        runOnUiThread(() -> {
+            if (error) {
+                finishTtsFile("Sintesis audio gagal di mesin TTS HP ini.");
+                return;
+            }
+            ttsFileIndex++;
+            synthesizeNextTtsChunk();
+        });
+    }
+
+    private void finishTtsFile(String error) {
+        List<File> parts = ttsFileParts;
+        String convId = ttsFileConvId;
+        TextView bubble = ttsFileBubble;
+        ttsFileChunks = null;
+        ttsFileParts = null;
+        ttsFileConvId = null;
+        ttsFileBubble = null;
+        ttsFileBaseId = null;
+        if (error != null) {
+            if (parts != null) for (File f : parts) f.delete();
+            String msg = I18n.tr(this, error);
+            ConversationStore.appendMessage(this, convId, "assistant", msg);
+            if (convId != null && convId.equals(activeConversationId)) {
+                if (bubble != null) bubble.setText(msg);
+                history.add(new String[]{"assistant", msg});
+                scrollToBottomIfPinned();
+            }
+            return;
+        }
+        new Thread(() -> {
+            File out = null;
+            String fail = null;
+            try {
+                List<byte[]> wavParts = new ArrayList<>();
+                for (File f : parts) {
+                    wavParts.add(java.nio.file.Files.readAllBytes(f.toPath()));
+                }
+                byte[] merged = MediaResultLogic.mergeWav(wavParts);
+                if (merged == null || merged.length == 0) {
+                    throw new Exception("hasil sintesis kosong/format tidak dikenal");
+                }
+                String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                        .format(new Date());
+                out = new File(AppState.mediaDir(this), "audio-" + stamp + ".wav");
+                try (FileOutputStream fos = new FileOutputStream(out)) {
+                    fos.write(merged);
+                }
+            } catch (Exception e) {
+                fail = e.getMessage();
+            } finally {
+                for (File f : parts) f.delete();
+            }
+            final File saved = out;
+            final String failMsg = fail;
+            runOnUiThread(() -> {
+                if (saved == null) {
+                    String msg = I18n.tr(this, "Membuat file audio gagal: ")
+                            + failMsg;
+                    ConversationStore.appendMessage(this, convId,
+                            "assistant", msg);
+                    if (convId != null && convId.equals(activeConversationId)) {
+                        if (bubble != null) bubble.setText(msg);
+                        history.add(new String[]{"assistant", msg});
+                    }
+                    return;
+                }
+                lastMediaFile = saved;
+                String doneText = MediaResultLogic.resultText(
+                        MediaResultLogic.KIND_AUDIO, saved.getName());
+                ConversationStore.appendMessage(this, convId,
+                        "assistant", doneText);
+                if (convId != null && convId.equals(activeConversationId)) {
+                    if (bubble != null) bubble.setText(doneText);
+                    history.add(new String[]{"assistant", doneText});
+                    addMediaBubble(saved);
+                    scrollToBottomIfPinned();
+                }
+                refreshConversationList();
+            });
+        }).start();
+    }
+
+    // ================= pemilih kategori composer =================
+    // Kategori dipilih lewat ikon di sebelah tombol + (sheet grid
+    // berikon); generate jalan dari composer, pengaturan Gambar &
+    // Video ada di menu Provider, hasil di Galeri.
+    private static final String[] COMPOSER_CATEGORIES = {
+            "Chat", AppState.CAT_TTS, AppState.CAT_T2V, AppState.CAT_T2I,
+            AppState.CAT_I2I, AppState.CAT_I2T, AppState.CAT_V2T};
+    private static final int[] COMPOSER_CATEGORY_ICONS = {
+            LineIconView.CHAT_BUBBLE, LineIconView.WAVE, LineIconView.VIDEO,
+            LineIconView.IMAGE, LineIconView.IMAGE_EDIT,
+            LineIconView.IMAGE_TEXT, LineIconView.VIDEO_TEXT};
+
+    private int categoryIcon(String category) {
+        if (AppState.CAT_OMNI.equals(category)) return LineIconView.CHIP;
+        for (int i = 0; i < COMPOSER_CATEGORIES.length; i++) {
+            if (COMPOSER_CATEGORIES[i].equals(category)) {
+                return COMPOSER_CATEGORY_ICONS[i];
+            }
+        }
+        return LineIconView.CHAT_BUBBLE;
+    }
+
+    /**
+     * Pemilih kategori: sheet bawah grid kartu 2 kolom berikon garis
+     * (Chat lebar penuh di atas), nama hanya di sini, status aktif
+     * jelas (bingkai aksen + titik), tanpa teks penjelasan.
+     */
+    private void showCategoryPicker() {
+        if (categorySheetOverlay == null) {
+            categorySheetOverlay = buildCategorySheet();
+            rootFrame.addView(categorySheetOverlay);
+        }
+        refreshCategorySheet();
+        refreshCategoryModelRows();
+        categorySheetOverlay.setAlpha(0f);
+        categorySheetOverlay.setVisibility(View.VISIBLE);
+        categorySheetOverlay.animate().alpha(1f).setDuration(160).start();
+        if (categorySheet != null) {
+            categorySheet.setTranslationY(dp(48));
+            categorySheet.animate().translationY(0).setDuration(200).start();
+        }
+    }
+
+    private void hideCategoryPicker() {
+        if (categorySheetOverlay != null) fadeOut(categorySheetOverlay);
+    }
+
+    private View buildCategorySheet() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(Color.parseColor("#B3000000"));
+        overlay.setVisibility(View.GONE);
+        overlay.setOnClickListener(v -> hideCategoryPicker());
+        overlay.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(Color.parseColor("#111113"));
+        sheetBg.setCornerRadii(new float[]{dp(24), dp(24), dp(24), dp(24),
+                0, 0, 0, 0});
+        sheet.setBackground(sheetBg);
+        sheet.setPadding(dp(16), dp(10), dp(16), dp(20));
+        sheet.setClickable(true);
+        categorySheet = sheet;
+
+        View handle = new View(this);
+        handle.setBackground(rounded(C_BORDER, 999));
+        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(
+                dp(40), dp(4));
+        handleLp.gravity = Gravity.CENTER_HORIZONTAL;
+        handleLp.setMargins(0, 0, 0, dp(12));
+        handle.setLayoutParams(handleLp);
+        sheet.addView(handle);
+        TextView title = label("Kategori", 16, C_TEXT, true);
+        title.setPadding(dp(2), 0, 0, dp(10));
+        sheet.addView(title);
+
+        categoryGridBox = new LinearLayout(this);
+        categoryGridBox.setOrientation(LinearLayout.VERTICAL);
+        sheet.addView(categoryGridBox);
+        sheetModelRow = label("", 13, C_MUTED, false);
+        sheetModelRow.setBackground(roundedStroke(C_SURFACE, 14, C_BORDER));
+        sheetModelRow.setPadding(dp(14), dp(14), dp(14), dp(14));
+        sheetModelRow.setMinHeight(dp(52));
+        LinearLayout.LayoutParams smrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        smrLp.setMargins(dp(4), dp(8), dp(4), 0);
+        sheetModelRow.setLayoutParams(smrLp);
+        sheetModelRow.setOnClickListener(v ->
+                showCategoryModelPicker(composerCategory));
+        sheet.addView(sheetModelRow);
+
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        overlay.addView(sheet, slp);
+        return overlay;
+    }
+
+    private void refreshCategorySheet() {
+        if (categoryGridBox == null) return;
+        categoryGridBox.removeAllViews();
+        // Chat lebar penuh, sisanya grid 2 kolom.
+        categoryGridBox.addView(categoryCard(COMPOSER_CATEGORIES[0], true));
+        for (int i = 1; i < COMPOSER_CATEGORIES.length; i += 2) {
+            LinearLayout row = row();
+            row.addView(categoryCard(COMPOSER_CATEGORIES[i], false));
+            if (i + 1 < COMPOSER_CATEGORIES.length) {
+                row.addView(categoryCard(COMPOSER_CATEGORIES[i + 1], false));
+            } else {
+                View spacer = new View(this);
+                spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+                row.addView(spacer);
+            }
+            categoryGridBox.addView(row);
+        }
+    }
+
+    private View categoryCard(String category, boolean wide) {
+        boolean active = category.equals(composerCategory);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(wide ? LinearLayout.HORIZONTAL
+                : LinearLayout.VERTICAL);
+        card.setGravity(wide ? Gravity.CENTER_VERTICAL : Gravity.CENTER);
+        GradientDrawable bg = roundedStroke(
+                active ? C_SURFACE2 : C_SURFACE, 18,
+                active ? C_ACCENT : C_BORDER);
+        if (active) bg.setStroke(Math.max(1, dp(2)), C_ACCENT);
+        card.setBackground(bg);
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        card.setMinimumHeight(dp(wide ? 64 : 96));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                wide ? ViewGroup.LayoutParams.MATCH_PARENT : 0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, wide ? 0f : 1f);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        card.setLayoutParams(lp);
+        card.setContentDescription(category);
+
+        FrameLayout iconWrap = new FrameLayout(this);
+        iconWrap.setBackground(rounded(active ? C_ACCENT : C_SURFACE2, 999));
+        int wrapSize = dp(48);
+        iconWrap.setLayoutParams(new LinearLayout.LayoutParams(wrapSize, wrapSize));
+        LineIconView icon = new LineIconView(this, categoryIcon(category),
+                active ? Color.WHITE : C_TEXT);
+        iconWrap.addView(icon, new FrameLayout.LayoutParams(dp(28), dp(28),
+                Gravity.CENTER));
+        card.addView(iconWrap);
+
+        TextView name = label(category, 14, C_TEXT, active);
+        name.setGravity(wide ? Gravity.START : Gravity.CENTER);
+        name.setPadding(wide ? dp(14) : 0, wide ? 0 : dp(10), 0, 0);
+        if (wide) {
+            name.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        card.addView(name);
+        if (active) {
+            TextView dot = label("\u25CF", 12, C_ACCENT, false);
+            if (!wide) dot.setPadding(0, dp(4), 0, 0);
+            card.addView(dot);
+        }
+        card.setOnClickListener(v -> {
+            hideCategoryPicker();
+            setComposerCategory(category);
+        });
+        return card;
+    }
+
+    // ================= pemilih model per kategori (Cloud / Local) =================
+    // Pilihan tersimpan per kategori: "cloud:<providerId|fal>" atau
+    // "local:<modelId|file|device>". Chat benar-benar memakai pilihan
+    // itu (provider aktif / model local aktif). Model kategori yang
+    // mesin local-nya belum bisa jalan TIDAK bisa dipilih aktif;
+    // pilihan lama seperti itu dialihkan otomatis (migrasi).
+    private final java.util.Map<String, TextView> categoryModelRows =
+            new java.util.HashMap<>();
+    private TextView sheetModelRow;
+
+    private String categorySource(String category) {
+        String saved = prefs.getString(
+                CategoryLogic.categorySourceKey(category), "");
+        if (!saved.isEmpty()) return saved;
+        return CategoryLogic.defaultCategorySource(category);
+    }
+
+    private void setCategorySource(String category, String source) {
+        // Model yang mesinnya belum bisa jalan tidak boleh dipilih
+        // aktif: alihkan ke jalur berfungsi dengan penjelasan.
+        if (source != null && source.startsWith("local:")
+                && !"local:device".equals(source)
+                && !"Chat".equals(category)) {
+            String id = source.substring(6);
+            AppState.CatalogModel m = null;
+            for (AppState.CatalogModel c : AppState.allCatalog()) {
+                if (c.id.equals(AppState.legacyPackageId(id))) { m = c; break; }
+            }
+            if (m == null || !m.engineReady) {
+                source = AppState.fallbackCategorySource(this, category);
+                Toast.makeText(this, I18n.tr(this,
+                        (m != null ? m.name : id)
+                                + " belum bisa dipakai (mesin belum "
+                                + "dibundel). Dipakai "
+                                + AppState.workingPathText(category) + "."),
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+        prefs.edit().putString(
+                CategoryLogic.categorySourceKey(category), source).apply();
+        refreshCategoryModelRows();
+        updateStatusForMode();
+    }
+
+    /** Label ringkas pilihan model kategori, mis. "Cloud · OpenRouter". */
+    private String categorySourceLabel(String category) {
+        String source = categorySource(category);
+        if ("Chat".equals(category) && !prefs.contains(
+                CategoryLogic.categorySourceKey(category))) {
+            if (currentMode == 1) {
+                File f = currentModelFile();
+                AppState.CatalogModel cm = f.exists()
+                        ? AppState.catalogByFile(f.getName()) : null;
+                return "Local · " + (cm != null ? cm.name
+                        : f.exists() ? f.getName() : "belum ada model");
+            }
+            ProviderStore.Provider ap = activeProvider();
+            return "Cloud · " + (ap == null ? "belum ada provider" : ap.name);
+        }
+        if (source.startsWith("cloud:")) {
+            String id = source.substring(6);
+            if ("fal".equals(id)) return "Cloud · fal.ai";
+            ProviderStore.Provider p = categoryProvider(category);
+            if (p != null) {
+                String model = p.modelFor(category);
+                return "Cloud · " + p.name
+                        + (model.isEmpty() ? "" : " · " + model);
+            }
+            return "Cloud · belum ada provider yang mampu kategori ini";
+        }
+        if (source.startsWith("local:")) {
+            String id = source.substring(6);
+            if ("device".equals(id)) return "Local · TTS perangkat";
+            AppState.CatalogModel m = null;
+            for (AppState.CatalogModel c : AppState.allCatalog()) {
+                if (c.id.equals(id) || c.file.equals(id)) { m = c; break; }
+            }
+            return "Local · " + (m != null ? m.name : id);
+        }
+        return source;
+    }
+
+    /** Baris "Model: Cloud/Local · X" yang membuka pemilih kategori. */
+    private View categoryModelRow(String category) {
+        LinearLayout card = card();
+        LinearLayout r = row();
+        r.setMinimumHeight(dp(52));
+        TextView label = label("Model", 14, C_TEXT, true);
+        r.addView(label);
+        TextView value = label("", 13, C_MUTED, false);
+        value.setSingleLine(true);
+        value.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        value.setPadding(dp(12), 0, dp(8), 0);
+        value.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        r.addView(value);
+        LineIconView chev = new LineIconView(this, LineIconView.CHEVRON, C_MUTED);
+        chev.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
+        r.addView(chev);
+        card.addView(r);
+        categoryModelRows.put(category, value);
+        card.setOnClickListener(v -> showCategoryModelPicker(category));
+        value.setText(categorySourceLabel(category));
+        return card;
+    }
+
+    private void refreshCategoryModelRows() {
+        for (java.util.Map.Entry<String, TextView> e
+                : categoryModelRows.entrySet()) {
+            e.getValue().setText(categorySourceLabel(e.getKey()));
+        }
+        if (sheetModelRow != null) {
+            sheetModelRow.setText("Model · "
+                    + categorySourceLabel(composerCategory));
+        }
+    }
+
+    /** Terdownload = paket lengkap, semua file ada+valid. */
+    private boolean catalogDownloaded(AppState.CatalogModel m) {
+        return AppState.packageComplete(m, modelsDir());
+    }
+
+    /** Buka Model Local langsung ke seksi kategori ini. */
+    private void openModelLocalCategory(String category) {
+        hideCategoryPicker();
+        showPanel(localPanel);
+        sectionUserToggled.add(category);
+        setSectionOpen(category, true);
+        refreshSectionDefaults();
+        setSectionOpen(category, true);
+        refreshLocalStatus();
+        refreshDownloadUi();
+    }
+
+    /**
+     * Baris Local satu model kategori: SELALU ditampilkan walau belum
+     * didownload/mesin belum siap, dengan status jujur. Ketuk membuka
+     * Model Local seksi kategori itu untuk download/lengkapi; model
+     * yang mesinnya belum bisa jalan tidak pernah terpilih aktif.
+     */
+    private View localCategoryModelRow(AppState.CatalogModel m,
+                                       String category, boolean prefix,
+                                       Runnable dismiss) {
+        boolean complete = catalogDownloaded(m);
+        boolean partial = !complete
+                && AppState.packageBytes(m, modelsDir()) > 0;
+        boolean usable = complete && m.engineReady;
+        boolean selected = ("local:" + m.id).equals(categorySource(category));
+        String status = complete ? "terdownload lengkap"
+                : partial ? "paket belum lengkap"
+                : "belum didownload";
+        String action = usable ? "ketuk untuk memakai"
+                : complete ? "lihat di Model Local"
+                : partial ? "ketuk untuk lengkapi di Model Local"
+                : "ketuk untuk download di Model Local";
+        return modePickerRow((prefix ? "Local · " : "") + m.name,
+                humanSize(m.size) + " · " + status
+                        + (m.engineReady ? "" : " · belum bisa dipakai")
+                        + " · " + action,
+                selected, () -> {
+                    dismiss.run();
+                    if (usable) {
+                        setCategorySource(category, "local:" + m.id);
+                        refreshCategoryModelRows();
+                        refreshCategoryUi();
+                        return;
+                    }
+                    openModelLocalCategory(category);
+                    if (!m.engineReady) {
+                        Toast.makeText(this, I18n.tr(this,
+                                m.name + " belum bisa dipakai (mesin belum "
+                                        + "dibundel). Download/lengkapi paketnya "
+                                        + "di sini; yang berfungsi sekarang: "
+                                        + AppState.workingPathText(category) + "."),
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+    }
+
+    /**
+     * Baris Cloud pemilih kategori: HANYA provider yang mampu
+     * kategori ini, plus preset mampu yang belum ditambah (ketuk =
+     * tambah provider itu). API key kosong tetap tampil dengan status.
+     */
+    private void addCloudProviderRows(LinearLayout box, String category,
+                                      String current, boolean prefix,
+                                      Runnable dismiss) {
+        boolean anySaved = false;
+        for (ProviderStore.Provider prov : providers) {
+            if (!prov.can(category)) continue;
+            anySaved = true;
+            boolean selected = ("cloud:" + prov.id).equals(current)
+                    || ("Chat".equals(category) && currentMode == 0
+                            && prov.id.equals(activeProviderId)
+                            && !prefs.contains(CategoryLogic
+                                    .categorySourceKey(category)));
+            box.addView(modePickerRow(
+                    (prefix ? "Cloud · " : "") + prov.name,
+                    providerSubtitle(prov, category), selected, () -> {
+                        dismiss.run();
+                        setCategorySource(category, "cloud:" + prov.id);
+                        if ("Chat".equals(category)) {
+                            setActiveProvider(prov.id);
+                            if (currentMode != 0) setMode(0);
+                        }
+                        refreshCategoryModelRows();
+                        refreshCategoryUi();
+                        if (providerKeyEmpty(prov)) {
+                            showProviderEdit(prov.copy(), false);
+                        }
+                    }));
+        }
+        // Legacy fal.ai (key lama, belum jadi provider di daftar).
+        if (AppState.CAT_T2V.equals(category)
+                && ProviderStore.findByKind(providers, "fal") == null
+                && falKeyField != null
+                && !falKeyField.getText().toString().trim().isEmpty()) {
+            anySaved = true;
+            box.addView(modePickerRow((prefix ? "Cloud · " : "") + "fal.ai",
+                    "Generate video cloud · key lama",
+                    "cloud:fal".equals(current), () -> {
+                        dismiss.run();
+                        setCategorySource(category, "cloud:fal");
+                        refreshCategoryModelRows();
+                    }));
+        }
+        for (ProviderCatalog.Preset preset : ProviderCatalog.PRESETS) {
+            if ((preset.caps & ProviderCatalog.capabilityFor(category)) == 0) {
+                continue;
+            }
+            if (ProviderStore.findByKind(providers, preset.kind) != null) {
+                continue;
+            }
+            box.addView(modePickerRow(
+                    (prefix ? "Cloud · " : "") + "Tambah " + preset.name,
+                    preset.defaultModel(category) + " · " + preset.quota,
+                    false, () -> {
+                        dismiss.run();
+                        showProviderEdit(ProviderStore.fromKind(preset.kind),
+                                true, null, saved -> {
+                                    setCategorySource(category,
+                                            "cloud:" + saved.id);
+                                    if ("Chat".equals(category)
+                                            && saved.can("Chat")) {
+                                        setActiveProvider(saved.id);
+                                        if (currentMode != 0) setMode(0);
+                                    }
+                                    refreshCategoryModelRows();
+                                    refreshCategoryUi();
+                                });
+                    }));
+        }
+        if (!anySaved) {
+            // Preset di atas tetap tampil; baris ini hanya penanda
+            // belum ada provider tersimpan yang mampu.
+            box.addView(caption("Belum ada provider tersimpan untuk "
+                    + category + "; tambah dari preset di atas."));
+        }
+    }
+
+    /**
+     * Pemilih model satu kategori: Cloud DAN Local selalu tampil,
+     * walau API key kosong atau model local belum didownload.
+     */
+    private void showCategoryModelPicker(String category) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final CustomDialog[] holder = new CustomDialog[1];
+        String current = categorySource(category);
+
+        box.addView(modePickerSection("Cloud"));
+        addCloudProviderRows(box, category, current, false, () -> {
+            if (holder[0] != null) holder[0].dismiss();
+        });
+
+        box.addView(modePickerSection("Local"));
+        boolean anyLocal = false;
+        if ("Chat".equals(category)) {
+            String activeFile = prefs.getString("local_model",
+                    AppState.MODEL_FILE);
+            for (AppState.LocalModel lm
+                    : AppState.downloadedLocalModels(modelsDir())) {
+                anyLocal = true;
+                boolean selected = ("local:" + lm.file).equals(current)
+                        || (currentMode == 1 && lm.file.equals(activeFile)
+                                && !prefs.contains(CategoryLogic
+                                        .categorySourceKey(category)));
+                box.addView(modePickerRow(lm.name, humanSize(lm.size),
+                        selected, () -> {
+                            if (holder[0] != null) holder[0].dismiss();
+                            if (AgentService.running
+                                    && !lm.file.equals(activeFile)) {
+                                Toast.makeText(this,
+                                        "Agent sedang mengerjakan tugas, tunggu/stop dulu",
+                                        Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            if (!lm.file.equals(activeFile)
+                                    && LocalEngine.isAvailable()
+                                    && LocalEngine.nativeIsLoaded()) {
+                                unloadLocalAsync();
+                            }
+                            prefs.edit().putString("local_model", lm.file)
+                                    .apply();
+                            setCategorySource(category, "local:" + lm.file);
+                            if (currentMode != 1) setMode(1);
+                            refreshCatalogUi();
+                            refreshCategoryModelRows();
+                        }));
+            }
+        } else {
+            if (AppState.CAT_TTS.equals(category)) {
+                anyLocal = true;
+                box.addView(modePickerRow("TTS bawaan perangkat",
+                        "Offline, jadi file audio",
+                        "local:device".equals(current), () -> {
+                            if (holder[0] != null) holder[0].dismiss();
+                            setCategorySource(category, "local:device");
+                        }));
+            }
+            // Semua model local kategori ini selalu tampil, walau
+            // belum didownload: ketuk mengarah ke download paketnya.
+            for (AppState.CatalogModel m : AppState.allCatalog()) {
+                if (!category.equals(m.category)) continue;
+                anyLocal = true;
+                box.addView(localCategoryModelRow(m, category, false, () -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                }));
+            }
+        }
+        if ("Chat".equals(category)) {
+            box.addView(modePickerRow(
+                    anyLocal ? "Download model local lain"
+                            : "Belum ada model local terdownload",
+                    "Ketuk untuk download di Model Local", false, () -> {
+                        if (holder[0] != null) holder[0].dismiss();
+                        openModelLocalCategory("Chat");
+                    }));
+        } else if (!anyLocal) {
+            box.addView(modePickerRow("Belum ada model local kategori ini",
+                    "Ketuk untuk lihat Model Local", false, () -> {
+                        if (holder[0] != null) holder[0].dismiss();
+                        openModelLocalCategory(category);
+                    }));
+        }
+
+        holder[0] = dialog()
+                .setTitle(category)
+                .setView(box)
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    /**
+     * Gerbang jujur: kategori media pilihan Local tapi mesinnya belum
+     * bisa jalan. Pilihan dialihkan ke jalur berfungsi; untuk TTS
+     * langsung lanjut (suara perangkat), kategori lain berhenti dulu
+     * agar user sadar pindah ke Cloud sebelum kirim.
+     * @return true bila kirim harus berhenti.
+     */
+    private boolean categoryLocalUnavailable(String category) {
+        String source = categorySource(category);
+        if (!source.startsWith("local:")) return false;
+        if ("local:device".equals(source)) return false;
+        if ("Chat".equals(category)) return false;
+        if (AppState.CAT_TTS.equals(category)) {
+            for (AppState.CatalogModel c : AppState.allCatalog()) {
+                if (c.id.equals(source.substring(6)) && c.engineReady
+                        && AppState.packageComplete(c, modelsDir())) {
+                    return false;
+                }
+            }
+        }
+        AppState.sanitizeUnavailableCategorySources(this);
+        refreshCategoryModelRows();
+        if (AppState.CAT_TTS.equals(category)) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Model TTS local belum bisa dipakai; memakai TTS "
+                            + "bawaan perangkat."),
+                    Toast.LENGTH_LONG).show();
+            return false;
+        }
+        Toast.makeText(this, I18n.tr(this,
+                "Model local " + category + " belum bisa dipakai (mesin "
+                        + "belum dibundel). Dialihkan ke "
+                        + AppState.workingPathText(category)
+                        + ", kirim lagi ya."),
+                Toast.LENGTH_LONG).show();
+        return true;
+    }
+
+    /** Samakan pilihan Chat dengan mode/provider/model aktif sekarang. */
+    private void syncChatCategorySource() {
+        if (currentMode == 1) {
+            setCategorySource("Chat", "local:"
+                    + prefs.getString("local_model", AppState.MODEL_FILE));
+        } else {
+            ProviderStore.Provider ap = activeProvider();
+            if (ap != null) setCategorySource("Chat", "cloud:" + ap.id);
+        }
+    }
+
+    /**
+     * Kecocokan model aktif dengan kategori. @return alasan tidak cocok,
+     * atau null bila cocok. Dipakai saat kategori dipilih: aplikasi
+     * menawarkan model yang cocok, tidak error diam-diam.
+     */
+    private String categoryModelMismatch(String category) {
+        String source = categorySource(category);
+        if ("Chat".equals(category)) return null;
+        if (AppState.CAT_TTS.equals(category)
+                && "local:device".equals(source)) return null;
+        if (source.startsWith("local:")) {
+            if (AppState.CAT_TTS.equals(category)) {
+                for (AppState.CatalogModel c : AppState.allCatalog()) {
+                    if (c.id.equals(source.substring(6)) && c.engineReady
+                            && AppState.packageComplete(c, modelsDir())) {
+                        return null;
+                    }
+                }
+                return "Model Piper belum lengkap, download dulu";
+            }
+            return "Model local " + category + " belum bisa dipakai";
+        }
+        if ("cloud:fal".equals(source)
+                && AppState.CAT_T2V.equals(category)) {
+            return falKeyField != null
+                    && !falKeyField.getText().toString().trim().isEmpty()
+                    ? null : "API key fal.ai belum diisi";
+        }
+        ProviderStore.Provider p = categoryProvider(category);
+        if (p == null) {
+            return "Belum ada provider cloud yang mampu " + category;
+        }
+        if (providerKeyEmpty(p)) {
+            return "API key " + p.name + " belum diisi";
+        }
+        if ((AppState.CAT_I2T.equals(category)
+                || AppState.CAT_V2T.equals(category))
+                && !CategoryLogic.isVisionModel(p.modelFor(category))
+                && !"claude".equals(p.kind) && !"gemini".equals(p.kind)) {
+            return "Model " + p.name + " (" + p.modelFor(category)
+                    + ") belum tentu bisa lihat gambar";
+        }
+        return null;
+    }
+
+    /** Tawaran ringkas ganti ke model yang cocok dengan kategori. */
+    private void offerSuitableModel(String category, String reason) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final CustomDialog[] holder = new CustomDialog[1];
+        box.addView(caption(reason + ". Pilih yang cocok:"));
+        Runnable dismiss = () -> {
+            if (holder[0] != null) holder[0].dismiss();
+        };
+        // Cloud DAN Local selalu tampil, walau API key kosong atau
+        // model local belum didownload/mesin belum siap.
+        box.addView(modePickerSection("Cloud"));
+        addCloudProviderRows(box, category, categorySource(category), true,
+                dismiss);
+        box.addView(modePickerSection("Local"));
+        if (AppState.CAT_TTS.equals(category)) {
+            box.addView(modePickerRow("Local · TTS bawaan perangkat",
+                    "Offline, jadi file audio", false, () -> {
+                        dismiss.run();
+                        setCategorySource(category, "local:device");
+                        updateStatusForMode();
+                    }));
+        }
+        boolean anyLocalModel = false;
+        for (AppState.CatalogModel m : AppState.allCatalog()) {
+            if (!category.equals(m.category)) continue;
+            anyLocalModel = true;
+            box.addView(localCategoryModelRow(m, category, true, dismiss));
+        }
+        if (!anyLocalModel && !AppState.CAT_TTS.equals(category)) {
+            box.addView(modePickerRow("Local · belum ada model kategori ini",
+                    "Ketuk untuk lihat Model Local", false, () -> {
+                        dismiss.run();
+                        openModelLocalCategory(category);
+                    }));
+        }
+        holder[0] = dialog()
+                .setTitle(category)
+                .setView(box)
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    /** Saat kategori dipilih: tawarkan ganti bila model tidak cocok. */
+    private void checkCategoryModelFit(String category) {
+        if (initializing) return;
+        String reason = categoryModelMismatch(category);
+        if (reason != null) offerSuitableModel(category, reason);
+    }
+
+    private void setComposerCategory(String category) {
+        composerCategory = category;
+        prefs.edit().putString("composer_category", category).apply();
+        if (categoryChipIcon != null) {
+            categoryChipIcon.setType(categoryIcon(category));
+        }
+        if (categoryChip != null) {
+            categoryChip.setContentDescription(
+                    I18n.tr(this, "Kategori: ") + category);
+        }
+        if (input == null) return;
+        String hint;
+        String status;
+        switch (category) {
+            case AppState.CAT_TTS:
+                hint = "Tulis teks untuk jadi file audio…";
+                status = "Text to Speech: kirim untuk membuat file audio "
+                        + "(kosong = jawaban asisten terakhir).";
+                break;
+            case AppState.CAT_T2V:
+                hint = "Prompt video…";
+                status = "Text to Video: prompt dari kolom teks, generate "
+                        + "via provider cloud terpilih di background.";
+                break;
+            case AppState.CAT_T2I:
+                hint = "Prompt gambar…";
+                status = "Text to Image: prompt dari kolom teks, generate "
+                        + "via provider cloud terpilih.";
+                break;
+            case AppState.CAT_I2I:
+                hint = "Perintah edit gambar…";
+                status = "Image to Image: lampirkan gambar sumber lewat +, "
+                        + "lalu tulis perintah editnya.";
+                break;
+            case AppState.CAT_I2T:
+                hint = "Pertanyaan tentang gambar…";
+                status = "Image to Text: lampirkan gambar lewat +, lalu "
+                        + "tulis pertanyaannya.";
+                break;
+            case AppState.CAT_V2T:
+                hint = "Pertanyaan tentang video…";
+                status = "Video to Text: kirim untuk memilih video; "
+                        + "dijelaskan dari frame, audio tidak ditranskripsi.";
+                break;
+            default:
+                hint = "Tulis pesan…";
+                status = "";
+                break;
+        }
+        input.setHint(I18n.tr(this, hint));
+        setStatusText(I18n.tr(this, status));
+        updateStatusForMode();
+        checkCategoryModelFit(category);
+    }
+
+    /** Tombol kirim composer: perilaku mengikuti kategori terpilih. */
+    private void onComposerSend() {
+        String text = input.getText().toString().trim();
+        switch (composerCategory) {
+            case AppState.CAT_TTS: {
+                String toSpeak = text;
+                if (toSpeak.isEmpty()) {
+                    for (int i = history.size() - 1; i >= 0; i--) {
+                        if ("assistant".equals(history.get(i)[0])
+                                && MediaResultLogic.parseResult(
+                                        history.get(i)[1]) == null) {
+                            toSpeak = history.get(i)[1];
+                            break;
+                        }
+                    }
+                }
+                if (!text.isEmpty()) input.setText("");
+                synthesizeTtsToChat(toSpeak, "Text to Speech: "
+                        + (text.isEmpty() ? "jawaban asisten terakhir" : text));
+                break;
+            }
+            case AppState.CAT_T2I:
+                if (text.isEmpty()) {
+                    Toast.makeText(this, I18n.tr(this, "Prompt masih kosong"),
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                confirmComposerMediaGenerate(text, false, null);
+                break;
+            case AppState.CAT_I2I:
+                if (text.isEmpty()) {
+                    Toast.makeText(this, I18n.tr(this, "Prompt masih kosong"),
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (attachImageDataUrl == null) {
+                    dialog()
+                            .setTitle("Butuh gambar sumber")
+                            .setMessage("Image to Image butuh gambar sumber. "
+                                    + "Pilih gambarnya dulu, prompt tetap "
+                                    + "tersimpan di composer.")
+                            .setPositiveButton("Pilih gambar sumber",
+                                    (d, w) -> pickAttachImage())
+                            .setNegativeButton("Batal", null)
+                            .show();
+                    return;
+                }
+                confirmComposerMediaGenerate(text, true, attachImageDataUrl);
+                break;
+            case AppState.CAT_T2V:
+                if (text.isEmpty()) {
+                    Toast.makeText(this, I18n.tr(this, "Prompt masih kosong"),
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                confirmComposerVideoGenerate(text);
+                break;
+            case AppState.CAT_I2T:
+                if (categoryLocalUnavailable(AppState.CAT_I2T)) return;
+                if (attachImageDataUrl == null) {
+                    pickAttachImage();
+                    setStatusText(I18n.tr(this,
+                            "Pilih gambar, lalu tulis pertanyaan dan kirim."));
+                    return;
+                }
+                sendMessage();
+                break;
+            case AppState.CAT_V2T:
+                if (categoryLocalUnavailable(AppState.CAT_V2T)) return;
+                if (attachVideoUri != null) {
+                    Uri uri = attachVideoUri;
+                    String name = attachVideoName;
+                    clearAttachment();
+                    input.setText("");
+                    explainVideoFromFrames(uri, name, text);
+                } else {
+                    pendingVideoPrompt = text;
+                    input.setText("");
+                    pickVideoForText();
+                }
+                break;
+            default:
+                sendMessage();
+                break;
+        }
+    }
+
+    private void confirmComposerMediaGenerate(String prompt, boolean edit,
+                                              String source) {
+        if (categoryLocalUnavailable(edit ? AppState.CAT_I2I
+                : AppState.CAT_T2I)) return;
+        if (mediaBusy) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Media sedang diproses, tunggu sebentar"),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Runnable go = () -> {
+            input.setText("");
+            String display = (edit ? "Image to Image: " : "Text to Image: ")
+                    + prompt;
+            history.add(new String[]{"user", display});
+            ConversationStore.appendMessage(this, activeConversationId,
+                    "user", display);
+            addBubble("user", display);
+            if (edit && attachImageBitmap != null) addImageBubble(attachImageBitmap);
+            clearAttachment();
+            TextView bubble = addBubble("assistant",
+                    I18n.tr(this, edit ? "Mengedit gambar…" : "Membuat gambar…"));
+            scrollToBottom();
+            startImageGenerate(prompt, edit, source, bubble);
+        };
+        ProviderStore.Provider imgProv = categoryProvider(
+                edit ? AppState.CAT_I2I : AppState.CAT_T2I);
+        if (mediaCostCheck != null && mediaCostCheck.isChecked()) {
+            dialog()
+                    .setTitle("Konfirmasi biaya")
+                    .setMessage("Generate/edit gambar lewat "
+                            + (imgProv == null ? "provider cloud terpilih"
+                                    : imgProv.name + " ("
+                                            + imgProv.modelFor(edit
+                                                    ? AppState.CAT_I2I
+                                                    : AppState.CAT_T2I) + ")")
+                            + ".\nKuota: "
+                            + (imgProv == null ? "tergantung provider."
+                                    : ProviderCatalog.quotaNote(imgProv.kind))
+                            + "\n\nLanjut?")
+                    .setPositiveButton("Lanjut, generate", (d, w) -> go.run())
+                    .setNegativeButton("Batal", null)
+                    .show();
+        } else {
+            go.run();
+        }
+    }
+
+    private void confirmComposerVideoGenerate(String prompt) {
+        if (categoryLocalUnavailable(AppState.CAT_T2V)) return;
+        if (mediaBusy) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Media sedang diproses, tunggu sebentar"),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String source = categorySource(AppState.CAT_T2V);
+        ProviderStore.Provider prov = categoryProvider(AppState.CAT_T2V);
+        boolean legacyFal = "cloud:fal".equals(source) && prov == null;
+        if (prov == null && !legacyFal) {
+            offerSuitableModel(AppState.CAT_T2V,
+                    "Belum ada provider Text to Video yang mampu");
+            return;
+        }
+        String key = legacyFal
+                ? falKeyField.getText().toString().trim()
+                : ProviderStore.key(this, prov);
+        String provName = legacyFal ? "fal.ai" : prov.name;
+        if ((legacyFal || prov.needsKey()) && key.isEmpty()) {
+            dialog()
+                    .setTitle("API key kosong")
+                    .setMessage("Isi API key " + provName + " dulu.")
+                    .setPositiveButton(legacyFal ? "Buka Provider"
+                                    : "Edit provider",
+                            (d, w) -> {
+                                if (legacyFal) openProviderMediaSettings();
+                                else showProviderEdit(prov.copy(), false);
+                            })
+                    .setNegativeButton("Batal", null)
+                    .show();
+            return;
+        }
+        // Gambar sumber opsional untuk image-to-video.
+        if (attachImageDataUrl != null) mediaSourceDataUrl = attachImageDataUrl;
+        Runnable go = () -> {
+            input.setText("");
+            String display = "Text to Video: " + prompt;
+            history.add(new String[]{"user", display});
+            ConversationStore.appendMessage(this, activeConversationId,
+                    "user", display);
+            addBubble("user", display);
+            clearAttachment();
+            TextView bubble = addBubble("assistant",
+                    I18n.tr(this, "Mengirim job video ke " + provName + "…"));
+            scrollToBottom();
+            startVideoGenerate(prompt, bubble);
+        };
+        if (mediaCostCheck != null && mediaCostCheck.isChecked()) {
+            dialog()
+                    .setTitle("Konfirmasi biaya")
+                    .setMessage("Generate video adalah yang paling mahal — "
+                            + "lewat " + provName
+                            + (prov == null ? "" : " ("
+                                    + prov.modelFor(AppState.CAT_T2V) + ")")
+                            + ".\\nKuota: "
+                            + ProviderCatalog.quotaNote(
+                                    legacyFal ? "fal" : prov.kind)
+                            + "\\n\\nLanjut?")
+                    .setPositiveButton("Lanjut, generate", (d, w) -> go.run())
+                    .setNegativeButton("Batal", null)
+                    .show();
+        } else {
+            go.run();
+        }
     }
 
     // ================= kirim pesan =================
@@ -2531,25 +5532,39 @@ public class MainActivity extends Activity {
         boolean hasFile = attachFileContent != null;
         boolean hasImage = attachImageDataUrl != null;
         if (attachVideoUri != null && !hasFile && !hasImage) {
+            final Uri videoUri = attachVideoUri;
+            final String videoName = attachVideoName;
+            final String videoPrompt = text;
             dialog()
-                    .setTitle("Video belum bisa dibaca model chat")
-                    .setMessage("Lampiran video (" + attachVideoName + ") tidak bisa "
-                            + "diproses model teks/vision di chat ini, jadi tidak gue "
-                            + "kirim diam-diam. Untuk bikin video baru dari prompt/gambar, "
-                            + "pakai panel Media. Atau lepas lampiran video ini dan "
-                            + "kirim pesan teks seperti biasa.")
-                    .setPositiveButton("Buka Media", (d, w) -> {
+                    .setTitle("Jelaskan video dari frame?")
+                    .setMessage("Video (" + videoName + ") akan dijelaskan dari "
+                            + "beberapa frame yang diekstrak lalu dikirim ke vision "
+                            + "cloud/LAN. Batasnya: hanya frame yang dilihat model, "
+                            + "audio tidak ditranskripsi, gerakan di antara frame "
+                            + "bisa terlewat. Untuk bikin video baru dari prompt/"
+                            + "gambar, pilih kategori Text to Video di composer.")
+                    .setPositiveButton("Jelaskan dari frame", (d, w) -> {
                         clearAttachment();
-                        showPanel(mediaPanel);
-                        refreshMediaUi();
+                        input.setText("");
+                        explainVideoFromFrames(videoUri, videoName, videoPrompt);
                     })
-                    .setNeutralButton("Lepas lampiran", (d, w) -> clearAttachment())
+                    .setNeutralButton("Buat video baru", (d, w) -> {
+                        clearAttachment();
+                        setComposerCategory(AppState.CAT_T2V);
+                    })
                     .setNegativeButton("Batal", null)
                     .show();
             return;
         }
         if (text.isEmpty() && !hasFile && !hasImage) return;
         boolean localMode = currentMode == 1;
+        // Image to Text dengan provider vision cloud terpilih tetap
+        // jalan walau mode chat sedang Local.
+        if (localMode && hasImage
+                && AppState.CAT_I2T.equals(composerCategory)
+                && categoryProvider(AppState.CAT_I2T) != null) {
+            localMode = false;
+        }
         if (generating) {
             // Tombol kirim sudah jadi Stop; jalur lain (Enter/retry) juga
             // tidak boleh menumpuk generate kedua.
@@ -2574,7 +5589,7 @@ public class MainActivity extends Activity {
                     .setMessage("Model local di versi ini masih teks saja — fitur lihat gambar "
                             + "offline (vision local) menyusul di tahap berikutnya. Lampiran gambar sekarang "
                             + "bisa dikirim ke mode Cloud/LAN dengan model vision "
-                            + "(mis. model Gemini/GPT di OpenRouter, atau model vision di Ollama).")
+                            + "(Gemini, Claude, OpenAI, OpenRouter vision, Ollama, LM Studio).")
                     .setPositiveButton("Pindah ke Cloud/LAN", (d, w) -> {
                         setMode(0);
                         sendMessage();
@@ -2609,7 +5624,9 @@ public class MainActivity extends Activity {
                 pendingOriginalUri = attachFileUri;
             }
         } else if (hasImage) {
-            display = "Foto: " + attachImageName + "\n" + instruction;
+            display = (AppState.CAT_I2T.equals(composerCategory)
+                    ? "Image to Text: " : "Foto: ")
+                    + attachImageName + "\n" + instruction;
             try {
                 visionContent = new JSONArray()
                         .put(new JSONObject().put("type", "text").put("text", instruction))
@@ -2723,17 +5740,45 @@ public class MainActivity extends Activity {
 
     private void sendCloud(TextView aiBubble, String augmented, JSONArray visionContent,
                            String convId, List<String[]> snapshot) {
-        String base = baseField.getText().toString();
-        String key = keyField.getText().toString().trim();
-        String model = modelField.getText().toString().trim();
-        if (PRESET_NEEDS_KEY[currentPreset] && key.isEmpty()) {
+        sendCloud(aiBubble, augmented, visionContent, convId, snapshot, null);
+    }
+
+    private void sendCloud(TextView aiBubble, String augmented, JSONArray visionContent,
+                           String convId, List<String[]> snapshot,
+                           String categoryOverride) {
+        // Provider mengikuti kategori: Chat = provider aktif,
+        // Image/Video to Text = provider vision terpilih kategori itu.
+        String category = categoryOverride;
+        if (category == null && visionContent != null
+                && (AppState.CAT_I2T.equals(composerCategory)
+                        || AppState.CAT_V2T.equals(composerCategory))) {
+            category = composerCategory;
+        }
+        ProviderStore.Provider ap = category == null
+                ? activeProvider() : categoryProvider(category);
+        if (ap == null && category != null) ap = activeProvider();
+        if (ap == null) {
             finishGeneration(aiBubble, new StringBuilder(),
-                    "API key " + PRESET_NAMES[currentPreset] + " masih kosong. "
-                            + "Buka Pengaturan dan isi API key milikmu dulu ya.", convId, null);
-            settingsPanel.setVisibility(View.VISIBLE);
+                    "Belum ada provider. Tambah dulu di menu Provider.",
+                    convId, null);
+            refreshProviderList();
+            showPanel(settingsPanel);
             return;
         }
-        setStatusText(I18n.tr(this, "Menghubungi " + PRESET_NAMES[currentPreset] + " …"));
+        String base = ap.base;
+        String key = ProviderStore.key(this, ap);
+        String model = category == null ? ap.modelFor("Chat")
+                : ap.modelFor(category);
+        final String kind = ap.kind;
+        if (ap.needsKey() && key.isEmpty()) {
+            finishGeneration(aiBubble, new StringBuilder(),
+                    "API key " + ap.name + " masih kosong. "
+                            + "Isi dulu di menu Provider.", convId, null);
+            refreshProviderList();
+            showPanel(settingsPanel);
+            return;
+        }
+        setStatusText(I18n.tr(this, "Menghubungi " + ap.name + " …"));
         StringBuilder sb = new StringBuilder();
         ApiClient client = new ApiClient();
         activeClient = client;
@@ -2753,7 +5798,7 @@ public class MainActivity extends Activity {
                     else m.put("content", snapshot.get(i)[1]);
                     messages.put(m);
                 }
-                client.streamChat(base, key, model, temperature(), messages, token -> {
+                ApiClient.StreamCallback onToken = token -> {
                     sb.append(token);
                     String partial = sb.toString();
                     runOnUiThread(() -> {
@@ -2762,7 +5807,14 @@ public class MainActivity extends Activity {
                             scrollToBottomIfPinned();
                         }
                     });
-                });
+                };
+                if ("claude".equals(kind)) {
+                    client.streamAnthropic(base, key, model, temperature(),
+                            messages, onToken);
+                } else {
+                    client.streamChat(base, key, model, temperature(),
+                            messages, onToken);
+                }
                 if (client.isCancelled() && sb.length() == 0) {
                     finishGeneration(aiBubble, sb, "Dihentikan.", convId, null);
                 } else {
@@ -3005,120 +6057,268 @@ public class MainActivity extends Activity {
         File f = currentModelFile();
         StringBuilder sb = new StringBuilder();
         if (!LocalEngine.isAvailable()) {
-            sb.append(AppState.localUnavailableMessage()).append("\n");
-        } else if (LocalEngine.nativeIsLoaded()) {
-            sb.append("Status: model termuat, siap chat offline.\n");
-        } else {
-            sb.append("Status: model belum dimuat (otomatis dimuat saat kirim pesan).\n");
-        }
-        if (f.exists()) {
+            sb.append(AppState.localUnavailableMessage());
+        } else if (f.exists()) {
             AppState.CatalogModel cm = AppState.catalogByFile(f.getName());
-            sb.append("Model aktif: ").append(cm != null ? cm.name : f.getName())
-                    .append(" (").append(humanSize(f.length())).append(")");
-            if (f.length() > 4L * 1024 * 1024 * 1024) {
-                sb.append("\nModel besar: konteks 1024 token demi hemat RAM.");
-            }
+            sb.append("Aktif: ").append(cm != null ? cm.name : f.getName())
+                    .append(" · ").append(humanSize(f.length()));
+            if (LocalEngine.nativeIsLoaded()) sb.append(" · termuat");
         } else {
-            sb.append("Model aktif belum ada di HP. Download dari katalog di bawah "
-                    + "(rekomendasi: Qwen2.5 1.5B) atau import .gguf.");
+            sb.append("Belum ada model aktif. Download di Chat (Ringan) "
+                    + "atau import .gguf.");
         }
-        sb.append("\nThread CPU: ").append(localThreads())
-                .append(" dari ").append(Runtime.getRuntime().availableProcessors())
-                .append(" core (otomatis). Prompt riwayat dibatasi maks ")
-                .append(ContextTrimmer.promptBudget(
-                        AppState.contextForModelFile(f), f.exists() ? f.length() : 0))
-                .append(" token agar kata pertama cepat.")
-                .append("\nKonteks ").append(AppState.contextForModelFile(f))
-                .append(", batch 256/128, prompt per 64 token, watchdog kata pertama ")
-                .append(LocalGenLogic.firstTokenTimeoutMs(f.exists() ? f.length() : 0) / 1000)
-                .append(" dtk.");
-        String sysInfo = LocalEngine.systemInfo();
-        if (!sysInfo.isEmpty()) sb.append("\nBackend CPU: ").append(sysInfo);
-        String debug = prefs.getString("local_debug", "");
-        if (!debug.isEmpty()) sb.append("\n").append(debug);
         localStatus.setText(I18n.tr(this, sb.toString()));
         refreshCatalogUi();
+        refreshCategoryUi();
         updateStatusForMode();
     }
 
     // ================= katalog model local =================
-    private int tierColor(String tier) {
-        if (tier.contains("Ringan")) return Color.parseColor("#34D399");
-        if (tier.contains("Seimbang")) return Color.parseColor("#FBBF24");
-        if (tier.contains("Berat")) return Color.parseColor("#FB923C");
-        if (tier.contains("Uncensored")) return Color.parseColor("#A78BFA");
-        return Color.parseColor("#F87171");
+    /** Kartu ringkas: nama + info, ukuran · RAM, status, tombol. */
+    private void addCatalogCard(LinearLayout box, AppState.CatalogModel m) {
+        LinearLayout card = card();
+        LinearLayout titleRow = row();
+        TextView name = label(m.name, 15, C_TEXT, true);
+        name.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titleRow.addView(name);
+        Button contoh = button("Contoh", C_SURFACE2, C_TEXT);
+        contoh.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+        contoh.setOnClickListener(v -> showModelSample(m));
+        titleRow.addView(contoh);
+        FrameLayout info = iconButton(LineIconView.INFO, Color.TRANSPARENT, C_MUTED);
+        info.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
+        info.setContentDescription("Info " + m.name);
+        info.setOnClickListener(v -> showModelInfo(m));
+        titleRow.addView(info);
+        card.addView(titleRow);
+        TextView meta = label(m.tier + " · "
+                + humanSize(m.size)
+                + (m.isPackage() ? " · paket " + m.files.length + " file" : "")
+                + " · RAM " + m.minRamGb + " GB+",
+                12, m.experimental ? C_DANGER : C_MUTED, m.experimental);
+        card.addView(meta);
+        TextView status = label("", 12, C_MUTED, false);
+        status.setPadding(0, dp(2), 0, dp(4));
+        card.addView(status);
+        catalogStatusViews.put(m.id, status);
+
+        LinearLayout row = row();
+        Button dl = button("Download", C_SURFACE2, C_TEXT);
+        dl.setOnClickListener(v -> onCatalogPrimary(m));
+        row.addView(dl);
+        catalogDownloadBtns.put(m.id, dl);
+        Button use = button("Pakai", C_SURFACE2, C_TEXT);
+        use.setOnClickListener(v -> onCatalogSecondary(m));
+        row.addView(use);
+        catalogUseBtns.put(m.id, use);
+        Button del = button("Hapus", C_DANGER_BG, C_DANGER);
+        del.setOnClickListener(v -> confirmDeleteCatalogModel(m));
+        row.addView(del);
+        catalogDeleteBtns.put(m.id, del);
+        equalRow(row);
+        card.addView(row);
+        if (AppState.CAT_TTS.equals(m.category)) {
+            Button play = button("Play", C_SURFACE2, C_TEXT);
+            play.setOnClickListener(v -> playLocalTtsModel(m, play));
+            catalogPlayBtns.put(m.id, play);
+            card.addView(fullWidth(play));
+        }
+        box.addView(card);
+        catalogCardViews.put(m.id, card);
     }
 
-    private void buildCatalogUi() {
-        if (catalogBox == null) return;
-        catalogBox.removeAllViews();
-        catalogStatusViews.clear();
-        catalogDownloadBtns.clear();
-        catalogUseBtns.clear();
-        catalogDeleteBtns.clear();
-        String lastTier = null;
-        for (AppState.CatalogModel m : AppState.CATALOG) {
-            if (!m.tier.equals(lastTier)) {
-                lastTier = m.tier;
-                LinearLayout tierRow = row();
-                tierRow.setPadding(dp(4), dp(18), 0, dp(6));
-                View dot = new View(this);
-                dot.setBackground(rounded(tierColor(m.tier), 999));
-                LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
-                dotLp.setMargins(0, 0, dp(8), 0);
-                dot.setLayoutParams(dotLp);
-                tierRow.addView(dot);
-                tierRow.addView(label(m.tier, 13, C_MUTED, true));
-                catalogBox.addView(tierRow);
-            }
-            LinearLayout card = card();
-            LinearLayout titleRow = row();
-            TextView name = label(m.name, 15, C_TEXT, true);
-            name.setLayoutParams(new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            titleRow.addView(name);
-            TextView badge = label(m.badge, 11, C_MUTED, false);
-            badge.setPadding(dp(8), dp(2), 0, dp(2));
-            titleRow.addView(badge);
-            card.addView(titleRow);
-            TextView meta = label(humanSize(m.size) + "  •  " + m.ramText,
-                    12, m.experimental ? C_DANGER : C_MUTED, m.experimental);
-            meta.setPadding(0, dp(5), 0, dp(2));
-            card.addView(meta);
-            card.addView(caption(m.note));
-            TextView status = label("", 12, C_MUTED, false);
-            status.setPadding(0, dp(2), 0, dp(4));
-            card.addView(status);
-            catalogStatusViews.put(m.id, status);
-
-            LinearLayout row = row();
-            Button dl = button("Download", C_SURFACE2, C_TEXT);
-            dl.setOnClickListener(v -> onCatalogPrimary(m));
-            row.addView(dl);
-            catalogDownloadBtns.put(m.id, dl);
-            Button use = button("Pakai", C_SURFACE2, C_TEXT);
-            use.setOnClickListener(v -> onCatalogSecondary(m));
-            row.addView(use);
-            catalogUseBtns.put(m.id, use);
-            Button del = button("Hapus", C_DANGER_BG, C_DANGER);
-            del.setOnClickListener(v -> confirmDeleteCatalogModel(m));
-            row.addView(del);
-            catalogDeleteBtns.put(m.id, del);
-            equalRow(row);
-            card.addView(row);
-            catalogBox.addView(card);
+    /** Chip filter tingkat satu baris per kategori (bukan lipatan). */
+    private void rebuildTierFilterChips(String category) {
+        LinearLayout row = tierFilterRows.get(category);
+        if (row == null) return;
+        row.removeAllViews();
+        String selectedTier = tierFilters.getOrDefault(category, "Semua");
+        String[] tiers = {"Semua", "Ringan", "Seimbang", "Berat",
+                "Eksperimental", "Uncensored"};
+        for (String tier : tiers) {
+            boolean selected = tier.equals(selectedTier);
+            Button chip = button(tier, selected ? C_SURFACE2 : C_SURFACE,
+                    selected ? C_TEXT : C_MUTED);
+            chip.setBackground(roundedStroke(
+                    selected ? C_SURFACE2 : C_SURFACE, 999,
+                    selected ? categoryAccent(category) : C_BORDER));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+            lp.setMargins(0, dp(4), dp(8), dp(4));
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(v -> {
+                tierFilters.put(category, tier);
+                rebuildTierFilterChips(category);
+                applyTierFilter(category);
+            });
+            row.addView(chip);
         }
-        refreshCatalogUi();
+    }
+
+    private void applyTierFilter(String category) {
+        String filter = tierFilters.getOrDefault(category, "Semua");
+        for (AppState.CatalogModel m : AppState.allCatalog()) {
+            String key = m.isCategoryModel() ? m.category : "Chat";
+            if (!category.equals(key)) continue;
+            View card = catalogCardViews.get(m.id);
+            if (card != null) {
+                card.setVisibility("Semua".equals(filter)
+                        || filter.equals(m.tier)
+                        ? View.VISIBLE : View.GONE);
+            }
+        }
+    }
+
+    /** Detail model: catatan, isi paket, lisensi, status mesin. */
+    private void showModelInfo(AppState.CatalogModel m) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(m.tier).append(" · ").append(m.badge).append("\n")
+                .append(humanSize(m.size)).append(" · ").append(m.ramText)
+                .append("\n\n").append(m.note);
+        if (m.isPackage()) {
+            sb.append("\n\nSatu paket ").append(m.files.length)
+                    .append(" file, satu tombol Download:");
+            for (AppState.PackageFile pf : m.files) {
+                sb.append("\n• ").append(pf.file)
+                        .append(" (").append(humanSize(pf.size)).append(")")
+                        .append(AppState.packageFileComplete(pf, modelsDir())
+                                ? " ✓" : "");
+            }
+        }
+        if (m.isCategoryModel()) {
+            sb.append("\n\nLisensi: ").append(m.license)
+                    .append("\nStatus mesin: ").append(m.engineStatus)
+                    .append("\nYang berfungsi sekarang: ")
+                    .append(AppState.workingPathText(m.category));
+        }
+        dialog().setTitle(m.name).setMessage(sb.toString())
+                .setNeutralButton("Contoh", (d, w) -> showModelSample(m))
+                .setPositiveButton("OK", null).show();
     }
 
     /**
-     * Kartu katalog berstate jelas (v1.2):
-     * - sedang download model ini: [Pause] [Batal download]
-     * - dijeda/terputus model ini: [Lanjut download] [Batal download]
-     * - parsial tanpa download aktif: [Lanjut download] [Pakai nonaktif] [Hapus parsial]
-     * - terdownload: [Sudah ada] [Pakai/Aktif] [Hapus]
-     * - belum: [Download] [Pakai nonaktif] [Hapus nonaktif]
+     * Contoh/sample ringkas model: ilustrasi tertanam berlabel jujur
+     * (bukan hasil model, tanpa unduhan) dan teks contoh. Play TTS
+     * local hanya aktif bila mesin modelnya benar-benar jalan.
+     */
+    private void showModelSample(AppState.CatalogModel m) {
+        ModelSampleLogic.Sample sample = ModelSampleLogic.sampleFor(m);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        if (ModelSampleLogic.KIND_IMAGE.equals(sample.kind)
+                || ModelSampleLogic.KIND_VIDEO.equals(sample.kind)
+                || ModelSampleLogic.KIND_BEFORE_AFTER.equals(sample.kind)) {
+            View art = sampleIllustration(sample.kind);
+            art.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(170)));
+            box.addView(art);
+        }
+        TextView prompt = label(sample.prompt, 13, C_MUTED, false);
+        prompt.setPadding(0, dp(10), 0, 0);
+        box.addView(prompt);
+        TextView body = label(sample.body, 14, C_TEXT, false);
+        body.setPadding(0, dp(8), 0, 0);
+        body.setLineSpacing(0, 1.3f);
+        box.addView(body);
+        TextView labelView = caption(sample.label);
+        labelView.setPadding(0, dp(10), 0, 0);
+        box.addView(labelView);
+        if (ModelSampleLogic.KIND_TTS.equals(sample.kind)) {
+            Button play = button("Play", C_TEXT, Color.BLACK);
+            boolean canPlay = m.engineReady
+                    && AppState.packageComplete(m, modelsDir());
+            play.setEnabled(canPlay);
+            play.setAlpha(canPlay ? 1f : 0.35f);
+            play.setOnClickListener(v -> playLocalTtsModel(m, play));
+            box.addView(fullWidth(play));
+        }
+        dialog().setTitle(sample.title + " · " + m.name)
+                .setView(box)
+                .setPositiveButton("Tutup", null).show();
+    }
+
+    /** Ilustrasi contoh kecil digambar lokal (tanpa aset/unduhan). */
+    private View sampleIllustration(String kind) {
+        return new View(this) {
+            @Override protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                int w = getWidth(), h = getHeight();
+                Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                boolean beforeAfter =
+                        ModelSampleLogic.KIND_BEFORE_AFTER.equals(kind);
+                boolean video = ModelSampleLogic.KIND_VIDEO.equals(kind);
+                // Langit
+                paint.setColor(Color.parseColor("#2B3A55"));
+                canvas.drawRect(0, 0, w, h, paint);
+                if (beforeAfter) {
+                    paint.setColor(Color.parseColor("#B85C2E"));
+                    canvas.drawRect(w / 2f, 0, w, h, paint);
+                }
+                // Matahari
+                paint.setColor(Color.parseColor("#F5C66B"));
+                canvas.drawCircle(w * (beforeAfter ? 0.78f : 0.72f),
+                        h * 0.34f, dp(22), paint);
+                if (beforeAfter) {
+                    paint.setColor(Color.parseColor("#D8DEE9"));
+                    canvas.drawCircle(w * 0.24f, h * 0.30f, dp(16), paint);
+                }
+                // Bukit/gelombang
+                paint.setColor(Color.parseColor(video ? "#1D5C63" : "#274435"));
+                android.graphics.Path path = new android.graphics.Path();
+                path.moveTo(0, h * 0.72f);
+                path.quadTo(w * 0.30f, h * 0.52f, w * 0.55f, h * 0.72f);
+                path.quadTo(w * 0.80f, h * 0.90f, w, h * 0.74f);
+                path.lineTo(w, h);
+                path.lineTo(0, h);
+                path.close();
+                canvas.drawPath(path, paint);
+                // Kucing sederhana (lingkaran + telinga) untuk gambar/edit
+                if (!video) {
+                    float cx = w * 0.38f, cy = h * 0.68f;
+                    paint.setColor(Color.parseColor("#E08A3C"));
+                    canvas.drawCircle(cx, cy, dp(20), paint);
+                    android.graphics.Path ear = new android.graphics.Path();
+                    ear.moveTo(cx - dp(16), cy - dp(12));
+                    ear.lineTo(cx - dp(10), cy - dp(30));
+                    ear.lineTo(cx - dp(2), cy - dp(16));
+                    ear.close();
+                    canvas.drawPath(ear, paint);
+                    ear.reset();
+                    ear.moveTo(cx + dp(16), cy - dp(12));
+                    ear.lineTo(cx + dp(10), cy - dp(30));
+                    ear.lineTo(cx + dp(2), cy - dp(16));
+                    ear.close();
+                    canvas.drawPath(ear, paint);
+                } else {
+                    // Tombol putar poster video
+                    paint.setColor(Color.parseColor("#F5F5F7"));
+                    android.graphics.Path play = new android.graphics.Path();
+                    play.moveTo(w * 0.46f, h * 0.38f);
+                    play.lineTo(w * 0.46f, h * 0.62f);
+                    play.lineTo(w * 0.60f, h * 0.50f);
+                    play.close();
+                    canvas.drawPath(play, paint);
+                }
+                if (beforeAfter) {
+                    paint.setColor(Color.parseColor("#F5F5F7"));
+                    paint.setTextSize(dp(12));
+                    canvas.drawText("Sebelum", dp(10), dp(20), paint);
+                    canvas.drawText("Sesudah", w / 2f + dp(10), dp(20), paint);
+                    paint.setStrokeWidth(dp(2));
+                    canvas.drawLine(w / 2f, 0, w / 2f, h, paint);
+                }
+            }
+        };
+    }
+
+    /**
+     * State kartu ringkas per paket: download=[Pause][Batal],
+     * jeda=[Lanjut][Batal], lengkap chat=[Pakai/Aktif][Hapus],
+     * lengkap kategori=[Pakai nonaktif][Hapus] (mesin belum bisa
+     * jalan), belum lengkap=[Lengkapi/Lanjut][Pakai nonaktif][Hapus],
+     * belum ada=[Download]. Terdownload hanya bila paket lengkap.
      */
     private void refreshCatalogUi() {
         if (catalogBox == null) return;
@@ -3126,87 +6326,133 @@ public class MainActivity extends Activity {
         String dlState = prefs.getString("dl_state", "idle");
         String dlId = prefs.getString("dl_model_id", "");
         long dlSpeed = prefs.getLong("dl_speed", 0);
-        for (AppState.CatalogModel m : AppState.CATALOG) {
+        for (AppState.CatalogModel m : AppState.allCatalog()) {
             TextView status = catalogStatusViews.get(m.id);
             Button dl = catalogDownloadBtns.get(m.id);
             Button use = catalogUseBtns.get(m.id);
             Button del = catalogDeleteBtns.get(m.id);
             if (status == null || dl == null || use == null || del == null) continue;
-            File dest = new File(modelsDir(), m.file);
-            File part = new File(modelsDir(), m.file + ".part");
-            boolean downloaded = dest.exists() && AppState.isGguf(dest);
-            boolean isActive = m.file.equals(activeFile);
+            boolean downloaded = AppState.packageComplete(m, modelsDir());
+            int completeFiles = AppState.packageCompleteCount(m, modelsDir());
+            boolean isActive = m.isCategoryModel()
+                    ? ("local:" + m.id).equals(categorySource(m.category))
+                    : m.file.equals(activeFile);
             boolean isDlModel = m.id.equals(dlId) && !downloaded;
             boolean downloading = isDlModel && "downloading".equals(dlState);
             boolean waitingWifi = isDlModel && "waiting_wifi".equals(dlState);
             boolean paused = isDlModel && "paused".equals(dlState);
             boolean dlError = isDlModel && "error".equals(dlState);
-            long partBytes = SegmentedDownloader.downloadedBytes(part, m.size);
-            boolean partial = partBytes > 0;
+            long packageBytes = AppState.packageBytes(m, modelsDir());
+            boolean partial = !downloaded && packageBytes > 0;
             long done = (downloading || waitingWifi)
-                    ? Math.max(partBytes, prefs.getLong("dl_done", 0)) : partBytes;
+                    ? Math.max(packageBytes, prefs.getLong("dl_done", 0))
+                    : packageBytes;
             long pct = done * 100 / Math.max(1, m.size);
+            String missing = m.isPackage() && !downloaded
+                    ? " · kurang " + (m.files.length - completeFiles)
+                            + " dari " + m.files.length + " file"
+                    : "";
 
             StringBuilder sb = new StringBuilder();
-            if (isActive && downloaded) sb.append("Aktif — ");
-            if (downloaded) {
-                sb.append("Terdownload ").append(humanSize(dest.length()));
+            if (isActive && downloaded) {
+                sb.append("Aktif · Terdownload lengkap");
+            } else if (downloaded && m.isCategoryModel() && !m.engineReady) {
+                sb.append("Terdownload lengkap · belum bisa dipakai");
+            } else if (downloaded) {
+                sb.append("Terdownload lengkap");
             } else if (downloading) {
-                sb.append("Mendownload ").append(pct).append("% (")
-                        .append(humanSize(done)).append(" / ")
-                        .append(humanSize(m.size)).append(")")
+                sb.append("Mendownload paket ").append(pct).append("%")
+                        .append(missing)
                         .append(speedEtaSuffix(done, m.size, dlSpeed));
             } else if (waitingWifi) {
-                sb.append("Menunggu WiFi — ").append(pct).append("% (")
-                        .append(humanSize(done)).append(" / ")
-                        .append(humanSize(m.size)).append(")");
+                sb.append("Menunggu WiFi · ").append(pct).append("%")
+                        .append(missing);
             } else if (paused) {
-                sb.append("Dijeda di ").append(pct).append("% (")
-                        .append(humanSize(done)).append(" / ")
-                        .append(humanSize(m.size)).append(")");
+                sb.append("Dijeda · ").append(pct).append("%").append(missing);
             } else if (dlError) {
-                sb.append("Terputus di ").append(pct).append("% (")
-                        .append(humanSize(done)).append(" / ")
-                        .append(humanSize(m.size)).append(") — lanjutkan untuk resume");
+                sb.append("Terputus · ").append(pct).append("%").append(missing);
             } else if (partial) {
-                sb.append("Parsial ").append(pct).append("% (")
-                        .append(humanSize(partBytes)).append(" / ")
-                        .append(humanSize(m.size)).append(") — download untuk melanjutkan");
+                sb.append(completeFiles > 0 ? "Belum lengkap · " : "Parsial · ")
+                        .append(pct).append("%").append(missing);
             } else {
                 sb.append("Belum didownload");
+                if (m.isCategoryModel() && !m.engineReady) {
+                    sb.append(" · belum bisa dipakai");
+                }
             }
             status.setText(I18n.tr(this, sb.toString()));
             status.setTextColor(isActive && downloaded ? C_ACCENT : C_MUTED);
+            Button play = catalogPlayBtns.get(m.id);
+            if (play != null) {
+                boolean canPlay = downloaded && m.engineReady;
+                play.setText(I18n.tr(this, canPlay ? "Play"
+                        : downloaded ? "Play · belum bisa dipakai"
+                        : "Play · download dulu"));
+                setBtnState(play, canPlay);
+            }
 
+            dl.setVisibility(View.VISIBLE);
+            use.setVisibility(View.VISIBLE);
+            del.setVisibility(View.VISIBLE);
             if (downloading || waitingWifi) {
                 dl.setText(I18n.tr(this, "Pause"));
                 setBtnStyle(dl, C_SURFACE2, C_TEXT);
                 setBtnState(dl, true);
-                use.setText(I18n.tr(this, "Batal download"));
+                use.setText(I18n.tr(this, "Batal"));
                 setBtnStyle(use, C_DANGER_BG, C_DANGER);
                 setBtnState(use, true);
                 del.setVisibility(View.GONE);
             } else if (paused || dlError) {
-                dl.setText(I18n.tr(this, "Lanjut download"));
+                dl.setText(I18n.tr(this, "Lanjut"));
                 setBtnStyle(dl, C_SURFACE2, C_TEXT);
                 setBtnState(dl, true);
-                use.setText(I18n.tr(this, "Batal download"));
+                use.setText(I18n.tr(this, "Batal"));
                 setBtnStyle(use, C_DANGER_BG, C_DANGER);
                 setBtnState(use, true);
                 del.setVisibility(View.GONE);
-            } else {
-                del.setVisibility(View.VISIBLE);
-                dl.setText(I18n.tr(this, downloaded ? "Sudah ada"
-                        : (partial ? "Lanjut download" : "Download")));
+            } else if (downloaded) {
+                dl.setVisibility(View.GONE);
+                if (m.isCategoryModel() && !m.engineReady) {
+                    // Mesin belum bisa jalan: Pakai tampil nonaktif.
+                    use.setText(I18n.tr(this, "Pakai"));
+                    setBtnStyle(use, C_SURFACE2, C_TEXT);
+                    setBtnState(use, false);
+                } else {
+                    use.setText(I18n.tr(this, isActive ? "Aktif" : "Pakai"));
+                    setBtnStyle(use, C_SURFACE2, C_TEXT);
+                    setBtnState(use, !isActive);
+                }
+                del.setText(I18n.tr(this, "Hapus"));
+                setBtnStyle(del, C_DANGER_BG, C_DANGER);
+                setBtnState(del, true);
+            } else if (partial) {
+                dl.setText(I18n.tr(this,
+                        completeFiles > 0 ? "Lengkapi" : "Lanjut"));
                 setBtnStyle(dl, C_SURFACE2, C_TEXT);
-                setBtnState(dl, !downloaded);
-                use.setText(I18n.tr(this, isActive && downloaded ? "Aktif" : "Pakai"));
-                setBtnStyle(use, C_SURFACE2, C_TEXT);
-                setBtnState(use, downloaded && !isActive);
-                del.setText(I18n.tr(this, !downloaded && partial ? "Hapus parsial" : "Hapus"));
-                setBtnState(del, downloaded || partial);
+                setBtnState(dl, true);
+                if (m.isCategoryModel() && !m.engineReady) {
+                    use.setText(I18n.tr(this, "Pakai"));
+                    setBtnStyle(use, C_SURFACE2, C_TEXT);
+                    setBtnState(use, false);
+                } else if (m.isCategoryModel()) {
+                    use.setText(I18n.tr(this, "Pakai"));
+                    setBtnStyle(use, C_SURFACE2, C_TEXT);
+                    setBtnState(use, false);
+                } else {
+                    use.setVisibility(View.GONE);
+                }
+                del.setText(I18n.tr(this, "Hapus"));
+                setBtnStyle(del, C_DANGER_BG, C_DANGER);
+                setBtnState(del, true);
+            } else {
+                dl.setText(I18n.tr(this, "Download"));
+                setBtnStyle(dl, C_SURFACE2, C_TEXT);
+                setBtnState(dl, true);
+                use.setVisibility(View.GONE);
+                del.setVisibility(View.GONE);
             }
         }
+        refreshSectionSummaries();
     }
 
     private void setBtnStyle(Button b, int bg, int fg) {
@@ -3256,13 +6502,15 @@ public class MainActivity extends Activity {
 
     /** Batal download selalu konfirmasi: file sebagian akan dihapus. */
     private void confirmCancelDownload(AppState.CatalogModel m) {
-        File part = new File(modelsDir(), m.file + ".part");
-        long done = SegmentedDownloader.downloadedBytes(part, m.size);
+        long done = AppState.packageBytes(m, modelsDir());
         dialog()
                 .setTitle("Batalkan download?")
-                .setMessage("Download " + m.name + " akan dibatalkan dan file sebagian ("
+                .setMessage("Download paket " + m.name + " akan dibatalkan dan "
+                        + "file sebagian dihapus (progres paket "
                         + humanSize(done) + " dari " + humanSize(m.size)
-                        + ") dihapus. Kalau mau mempertahankan progres, pakai Pause saja.")
+                        + "). File paket yang sudah lengkap tetap disimpan "
+                        + "dan bisa dilengkapi nanti. Kalau mau mempertahankan "
+                        + "progres sebagian, pakai Pause saja.")
                 .setPositiveButton("Batal download", (d, w) -> {
                     DownloadService.requestCancel();
                     if (!DownloadService.workerRunning) {
@@ -3283,6 +6531,30 @@ public class MainActivity extends Activity {
     }
 
     private void useCatalogModel(AppState.CatalogModel m) {
+        if (m.isCategoryModel() && m.engineReady) {
+            if (!AppState.packageComplete(m, modelsDir())) {
+                Toast.makeText(this, I18n.tr(this,
+                        "Download paket " + m.name + " dulu sampai lengkap."),
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            setCategorySource(m.category, "local:" + m.id);
+            Toast.makeText(this, I18n.tr(this, "Model aktif: " + m.name),
+                    Toast.LENGTH_SHORT).show();
+            refreshCatalogUi();
+            refreshCategoryModelRows();
+            refreshCategoryUi();
+            return;
+        }
+        if (m.isCategoryModel() || !m.engineReady) {
+            // Tidak pernah dipilih aktif; arahkan ke jalur berfungsi.
+            Toast.makeText(this, I18n.tr(this,
+                    m.name + " belum bisa dipakai (mesin belum dibundel). "
+                            + "Yang berfungsi sekarang: "
+                            + AppState.workingPathText(m.category) + "."),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         File dest = new File(modelsDir(), m.file);
         if (!dest.exists() || !AppState.isGguf(dest)) {
             Toast.makeText(this, I18n.tr(this, "Model belum terdownload"), Toast.LENGTH_SHORT).show();
@@ -3307,10 +6579,20 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
-        File dest = new File(modelsDir(), m.file);
-        File part = new File(modelsDir(), m.file + ".part");
-        if (!dest.exists() && !part.exists()) {
-            Toast.makeText(this, I18n.tr(this, "Tidak ada file model ini di HP"), Toast.LENGTH_SHORT).show();
+        long total = AppState.packageBytes(m, modelsDir());
+        boolean anyFile = total > 0;
+        if (!anyFile) {
+            for (AppState.PackageFile pf : m.files) {
+                if (new File(modelsDir(), pf.file).exists()
+                        || new File(modelsDir(), pf.file + ".part").exists()) {
+                    anyFile = true;
+                    break;
+                }
+            }
+        }
+        if (!anyFile) {
+            Toast.makeText(this, I18n.tr(this, "Tidak ada file model ini di HP"),
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         String dlState = prefs.getString("dl_state", "idle");
@@ -3320,44 +6602,53 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return;
         }
-        boolean partialOnly = !dest.exists();
-        long total = (dest.exists() ? dest.length() : 0)
-                + SegmentedDownloader.downloadedBytes(part, m.size);
+        boolean complete = AppState.packageComplete(m, modelsDir());
         dialog()
-                .setTitle(partialOnly ? "Hapus file sebagian?" : "Hapus model?")
-                .setMessage(m.name + " (" + humanSize(total)
-                        + (partialOnly
-                                ? ") file sebagian akan dihapus dari HP. Download berikutnya mulai dari nol."
-                                : ") akan dihapus dari HP. Download ulang bila nanti dibutuhkan."))
-                .setPositiveButton(partialOnly ? "Hapus parsial" : "Hapus", (d, w) -> {
+                .setTitle(complete ? "Hapus model?" : "Hapus file paket?")
+                .setMessage(m.name + " (" + humanSize(total) + ", "
+                        + m.files.length + " file paket) akan dihapus dari HP. "
+                        + "Download ulang satu paket bila nanti dibutuhkan.")
+                .setPositiveButton("Hapus", (d, w) -> {
                     boolean wasActive = m.file.equals(
                             prefs.getString("local_model", AppState.MODEL_FILE));
-                    if (wasActive && LocalEngine.isAvailable() && LocalEngine.nativeIsLoaded()) {
+                    if (wasActive && LocalEngine.isAvailable()
+                            && LocalEngine.nativeIsLoaded()) {
                         unloadLocalAsync();
                     }
-                    if (dest.exists()) dest.delete();
-                    SegmentedDownloader.deletePartial(part);
+                    for (AppState.PackageFile pf : m.files) {
+                        File dest = new File(modelsDir(), pf.file);
+                        if (dest.exists()) dest.delete();
+                        SegmentedDownloader.deletePartial(
+                                new File(modelsDir(), pf.file + ".part"));
+                    }
                     if (wasActive) {
-                        // Kembali ke rekomendasi bila ada; kalau tidak, status jadi belum ada.
-                        prefs.edit().putString("local_model", AppState.MODEL_FILE).apply();
+                        prefs.edit().putString("local_model",
+                                AppState.MODEL_FILE).apply();
                     }
                     if (m.id.equals(prefs.getString("dl_model_id", ""))) {
                         prefs.edit().putString("dl_state", "idle")
                                 .putLong("dl_done", 0).apply();
                     }
+                    AppState.sanitizeUnavailableCategorySources(this);
                     refreshLocalStatus();
                     refreshDownloadUi();
+                    refreshCategoryModelRows();
                 })
                 .setNegativeButton("Batal", null)
                 .show();
     }
 
     private void confirmDownload(AppState.CatalogModel m) {
-        File dest = new File(modelsDir(), m.file);
-        if (dest.exists() && AppState.isGguf(dest)) {
-            Toast.makeText(this, "Model sudah ada (" + humanSize(dest.length())
-                    + "), tidak perlu download lagi", Toast.LENGTH_LONG).show();
-            useCatalogModel(m);
+        if (AppState.packageComplete(m, modelsDir())) {
+            Toast.makeText(this, m.isCategoryModel() && !m.engineReady
+                    ? "Paket sudah lengkap (" + humanSize(m.size)
+                            + "), tapi belum bisa dipakai: mesin belum "
+                            + "dibundel. Yang berfungsi: "
+                            + AppState.workingPathText(m.category) + "."
+                    : "Model sudah ada (" + humanSize(m.size)
+                            + "), tidak perlu download lagi",
+                    Toast.LENGTH_LONG).show();
+            if (!m.isCategoryModel() || m.engineReady) useCatalogModel(m);
             return;
         }
         String dlState = prefs.getString("dl_state", "idle");
@@ -3369,11 +6660,13 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return;
         }
-        File part = new File(modelsDir(), m.file + ".part");
-        long existing = SegmentedDownloader.downloadedBytes(part, m.size);
+        long existing = AppState.packageBytes(m, modelsDir());
+        int completeFiles = AppState.packageCompleteCount(m, modelsDir());
         long remaining = Math.max(0, m.size - existing);
         long free = modelsDir().getUsableSpace();
-        long margin = 1024L * 1024 * 1024; // storage bebas: sisa download + 1 GB
+        // Ruang aman: 1 GB untuk model besar, 100 MB untuk file kategori kecil.
+        long margin = m.size > 1024L * 1024 * 1024
+                ? 1024L * 1024 * 1024 : 100L * 1024 * 1024;
         if (free < remaining + margin) {
             dialog()
                     .setTitle("Storage tidak cukup")
@@ -3388,10 +6681,32 @@ public class MainActivity extends Activity {
         }
         long ram = AppState.totalRamBytes(this);
         StringBuilder msg = new StringBuilder();
+        if (m.isCategoryModel() && !m.engineReady) {
+            msg.append("PERINGATAN: model ini BELUM BISA DIPAKAI di "
+                    + "versi ini (mesin offline-nya belum dibundel). "
+                    + "Download hanya untuk persiapan; tombol Pakai"
+                    + (AppState.CAT_TTS.equals(m.category) ? "/Play" : "")
+                    + " akan tetap nonaktif. Yang berfungsi sekarang: ")
+                    .append(AppState.workingPathText(m.category))
+                    .append(".\n\n");
+        }
         msg.append(m.name).append("\n").append(m.badge)
-                .append("\nUkuran download: ").append(humanSize(m.size));
-        if (existing > 0) msg.append("\nSudah terdownload: ").append(humanSize(existing))
-                .append(" (dilanjutkan/resume)");
+                .append("\nUkuran paket: ").append(humanSize(m.size));
+        if (m.isPackage()) {
+            msg.append(" (").append(m.files.length)
+                    .append(" file, satu tombol Download)");
+            for (AppState.PackageFile pf : m.files) {
+                msg.append("\n• ").append(pf.file).append(" (")
+                        .append(humanSize(pf.size)).append(")")
+                        .append(AppState.packageFileComplete(pf, modelsDir())
+                                ? " — sudah ada" : "");
+            }
+        }
+        if (existing > 0) {
+            msg.append("\nSudah ada: ").append(humanSize(existing))
+                    .append(", kurang diunduh: ").append(humanSize(remaining))
+                    .append(". File yang sudah lengkap tidak diunduh ulang.");
+        }
         msg.append("\nKebutuhan: ").append(m.ramText)
                 .append("\nRAM total HP ini: ")
                 .append(ram > 0 ? humanSize(ram) : "tidak diketahui")
@@ -3402,7 +6717,21 @@ public class MainActivity extends Activity {
                     .append(" GB): kemungkinan besar gagal dimuat / aplikasi dibunuh "
                             + "sistem / sangat lambat. Tetap download atas risikomu sendiri?");
         }
-        if (m.experimental) {
+        if (m.isCategoryModel()) {
+            msg.append("\n\nLisensi: ").append(m.license)
+                    .append("\nStatus mesin: ").append(m.engineStatus)
+                    .append(m.engineReady
+                            ? ". Setelah download selesai model langsung "
+                                    + "bisa dipakai offline."
+                            : ". Model ini tidak bisa dipilih aktif sampai "
+                                    + "mesinnya dibundel; yang berfungsi sekarang: "
+                                    + AppState.workingPathText(m.category) + ".");
+            if (m.experimental) {
+                msg.append("\n\nKategori ini sangat berat/eksperimental di HP. "
+                        + "Baca catatan di kartunya dulu; download ini belum membuat "
+                        + "fiturnya jalan offline.");
+            }
+        } else if (m.experimental) {
             msg.append("\n\nModel eksperimental 30B (teks saja, tanpa vision). "
                     + "Butuh RAM bebas sekitar 10 GB+. Jawaban akan lambat dan HP panas.");
             if (ram > 0 && ram < 10.5 * 1024 * 1024 * 1024) {
@@ -3425,9 +6754,16 @@ public class MainActivity extends Activity {
         msg.append("\n\nDownload berjalan di background dengan notifikasi progress; "
                 + "aplikasi boleh ditutup. Disarankan WiFi.");
         dialog()
-                .setTitle(existing > 0 ? "Lanjutkan download?" : "Download model local?")
+                .setTitle(m.isCategoryModel() && !m.engineReady
+                        ? "Belum bisa dipakai — tetap download?"
+                        : completeFiles > 0 ? "Lengkapi paket?"
+                        : existing > 0 ? "Lanjutkan download?"
+                        : "Download model local?")
                 .setMessage(msg.toString())
-                .setPositiveButton(existing > 0 ? "Lanjutkan" : "Download",
+                .setPositiveButton(m.isCategoryModel() && !m.engineReady
+                                ? "Tetap download"
+                                : completeFiles > 0 ? "Lengkapi"
+                                : existing > 0 ? "Lanjutkan" : "Download",
                         (d, w) -> startDownloadService(m.id))
                 .setNegativeButton("Batal", null)
                 .show();
@@ -3456,8 +6792,7 @@ public class MainActivity extends Activity {
         long done = prefs.getLong("dl_done", 0);
         long total = prefs.getLong("dl_total", m.size);
         long speed = prefs.getLong("dl_speed", 0);
-        File part = new File(modelsDir(), m.file + ".part");
-        long partBytes = SegmentedDownloader.downloadedBytes(part, m.size);
+        long partBytes = AppState.packageBytes(m, modelsDir());
         if ("paused".equals(state) || "error".equals(state) || "idle".equals(state)) {
             done = partBytes;
             total = m.size;
@@ -3469,54 +6804,36 @@ public class MainActivity extends Activity {
         downloadProgress.setProgress((int) (done * 1000 / Math.max(1, total)));
         pauseResumeBtn.setVisibility(active || "paused".equals(state) || "error".equals(state)
                 ? View.VISIBLE : View.GONE);
-        pauseResumeBtn.setText(I18n.tr(this, active ? "Pause" : "Lanjut download"));
+        pauseResumeBtn.setText(I18n.tr(this, active ? "Pause" : "Lanjut"));
         cancelDlBtn.setVisibility(active || "paused".equals(state) || "error".equals(state)
                 ? View.VISIBLE : View.GONE);
         switch (state) {
             case "downloading":
-                downloadText.setText(I18n.tr(this, "Download background: " + m.name + " — " + humanSize(done) + " / "
-                        + humanSize(total) + " (" + (done * 100 / Math.max(1, total)) + "%)"
-                        + speedEtaSuffix(done, total, speed)));
+                downloadText.setText(m.name + " · " + (done * 100 / Math.max(1, total)) + "%"
+                        + speedEtaSuffix(done, total, speed));
                 break;
             case "waiting_wifi":
-                downloadText.setText(I18n.tr(this, "Menunggu WiFi: " + m.name + " " + humanSize(done) + " / "
-                        + humanSize(total)
-                        + ". Matikan opsi WiFi saja bila mau pakai data seluler."));
+                downloadText.setText(I18n.tr(this, "Menunggu WiFi: ") + m.name);
                 break;
             case "paused":
-                downloadText.setText(I18n.tr(this, "Download " + m.name + " dijeda di "
-                        + (done * 100 / Math.max(1, total)) + "% (" + humanSize(done)
-                        + " / " + humanSize(total) + "). Tekan Lanjut download untuk meneruskan."));
+                downloadText.setText(m.name + " · " + I18n.tr(this, "Dijeda")
+                        + " " + (done * 100 / Math.max(1, total)) + "%");
                 break;
             case "error":
-                downloadText.setText(prefs.getString("dl_error", "Download gagal")
-                        + "\nTekan Lanjut download untuk resume.");
+                downloadText.setText(prefs.getString("dl_error", "Download gagal"));
                 break;
             case "done":
-                downloadText.setText(I18n.tr(this, "Download selesai: " + m.name + " ("
-                        + humanSize(new File(modelsDir(), m.file).length()) + ")"));
+                downloadText.setText(I18n.tr(this, "Selesai: ") + m.name);
                 break;
             default:
                 if (partBytes > 0) {
-                    downloadText.setText(I18n.tr(this, "Ada file sebagian " + m.name + " " + humanSize(partBytes)
-                            + ". Download lagi untuk melanjutkan."));
+                    downloadText.setText(m.name + " · " + humanSize(partBytes));
                 } else {
                     downloadText.setText(I18n.tr(this, ""));
                 }
                 break;
         }
         refreshCatalogUi();
-    }
-
-    private void updateLocalAnswerDesc() {
-        if (localAnswerDesc == null) return;
-        int tokens = ContextTrimmer.maxTokensForSetting(localAnswerPos);
-        String name = localAnswerPos == 0 ? "Singkat" : localAnswerPos == 2 ? "Panjang" : "Normal";
-        localAnswerDesc.setText(name + ": jawaban local maks " + tokens + " token"
-                + (localAnswerPos == 0 ? ", paling cepat selesai."
-                        : localAnswerPos == 2 ? ", ruang jawaban paling besar tapi lebih lama."
-                        : ", seimbang.")
-                + " Edit file tetap dapat jatah besar.");
     }
 
     private void updateAgentModeDesc() {
@@ -3591,9 +6908,6 @@ public class MainActivity extends Activity {
         @Override public void run() {
             refreshDownloadUi();
             refreshAgentUi();
-            if (mediaPanel != null && mediaPanel.getVisibility() == View.VISIBLE) {
-                refreshMediaUi();
-            }
             JSONObject pending = activeConversationId == null ? null
                     : AgentService.pendingTaskForConversation(MainActivity.this, activeConversationId);
             if (pending != null && pendingAiBubble != null
@@ -3615,6 +6929,7 @@ public class MainActivity extends Activity {
             }
             syncLocalGeneratingState();
             checkLocalTaskState();
+            checkVideoJobResult();
             refreshChatIfChanged(false);
             pollHandler.postDelayed(this, 1000);
         }
@@ -3687,16 +7002,23 @@ public class MainActivity extends Activity {
             if (data.getData() != null) handleAttachVideo(data.getData());
             return;
         }
+        if (requestCode == REQ_VIDEO_TO_TEXT) {
+            if (data.getData() != null) {
+                Uri uri = data.getData();
+                String prompt = !pendingVideoPrompt.isEmpty() ? pendingVideoPrompt
+                        : videoTextPromptField == null ? ""
+                        : videoTextPromptField.getText().toString();
+                pendingVideoPrompt = "";
+                explainVideoFromFrames(uri, queryDisplayName(uri, "video.mp4"), prompt);
+            }
+            return;
+        }
         if (requestCode == REQ_ATTACH_FILE) {
             if (data.getData() != null) handleAttachFile(data.getData());
             return;
         }
         if (requestCode == REQ_ATTACH_IMAGE) {
-            if (data.getData() != null) handleAttachImage(data.getData(), false);
-            return;
-        }
-        if (requestCode == REQ_MEDIA_SOURCE_IMAGE) {
-            if (data.getData() != null) handleAttachImage(data.getData(), true);
+            if (data.getData() != null) handleAttachImage(data.getData());
             return;
         }
         if (requestCode == REQ_SAVE_NEW_FILE) {
@@ -3849,6 +7171,133 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    // ================= Video to Text (frame -> vision) =================
+    private void pickVideoForText() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("video/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_VIDEO_TO_TEXT);
+        } catch (Exception e) {
+            showError("Tidak bisa membuka pemilih video: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Ekstrak beberapa frame video (MediaMetadataRetriever) lalu kirim ke
+     * vision cloud/LAN. Jujur: hanya frame, audio tidak ditranskripsi
+     * (mesin Whisper offline belum dibundel).
+     */
+    private void explainVideoFromFrames(Uri uri, String name, String prompt) {
+        if (generating) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Tunggu jawaban selesai dulu, atau pencet Stop."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String instruction = prompt == null || prompt.trim().isEmpty()
+                ? I18n.tr(this, "Jelaskan isi video ini.") : prompt.trim();
+        setStatusText(I18n.tr(this, "Mengambil frame dari video…"));
+        new Thread(() -> {
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            List<String> dataUrls = new ArrayList<>();
+            Bitmap firstThumb = null;
+            try {
+                retriever.setDataSource(this, uri);
+                long durationMs = 0;
+                String dur = retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (dur != null) {
+                    try { durationMs = Long.parseLong(dur); } catch (Exception ignored) {}
+                }
+                for (long tsMs : CategoryLogic.frameTimestampsMs(durationMs)) {
+                    Bitmap frame = retriever.getFrameAtTime(tsMs * 1000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if (frame == null) continue;
+                    int maxSide = 768;
+                    if (Math.max(frame.getWidth(), frame.getHeight()) > maxSide) {
+                        float scale = (float) maxSide
+                                / Math.max(frame.getWidth(), frame.getHeight());
+                        frame = Bitmap.createScaledBitmap(frame,
+                                Math.max(1, Math.round(frame.getWidth() * scale)),
+                                Math.max(1, Math.round(frame.getHeight() * scale)),
+                                true);
+                    }
+                    ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+                    frame.compress(Bitmap.CompressFormat.JPEG, 80, jpeg);
+                    dataUrls.add("data:image/jpeg;base64,"
+                            + Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP));
+                    if (firstThumb == null) firstThumb = frame;
+                }
+                if (dataUrls.isEmpty()) {
+                    throw new Exception(I18n.tr(this,
+                            "Tidak ada frame yang bisa diambil dari video ini "
+                                    + "(format tidak didukung atau video rusak)."));
+                }
+                final Bitmap thumb = firstThumb;
+                final int frameCount = dataUrls.size();
+                runOnUiThread(() -> {
+                    hidePanels();
+                    String note = I18n.ID.equals(I18n.lang(this))
+                            ? "\n\n(Gambar-gambar ini adalah " + frameCount
+                                    + " frame dari satu video, berurutan dari awal "
+                                    + "ke akhir. Jelaskan berdasarkan frame saja; "
+                                    + "audio video tidak tersedia.)"
+                            : "\n\n(These images are " + frameCount
+                                    + " frames from one video, in order from start "
+                                    + "to end. Explain from the frames only; the "
+                                    + "video audio is not available.)";
+                    sendVisionMessage(
+                            "Video to Text: " + name + " (" + frameCount + " frame)\n"
+                                    + instruction,
+                            instruction + note, dataUrls, thumb);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> showError(
+                        I18n.tr(this, "Gagal membaca video: ") + e.getMessage()));
+            } finally {
+                try { retriever.release(); } catch (Exception ignored) {}
+            }
+        }).start();
+    }
+
+    /** Kirim pesan vision multi-gambar (frame video) ke cloud/LAN. */
+    private void sendVisionMessage(String display, String instruction,
+                                   List<String> imageDataUrls, Bitmap thumb) {
+        if (generating) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Tunggu jawaban selesai dulu, atau pencet Stop."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        saveAllSettings();
+        JSONArray visionContent = new JSONArray();
+        try {
+            visionContent.put(new JSONObject().put("type", "text")
+                    .put("text", instruction));
+            for (String url : imageDataUrls) {
+                visionContent.put(new JSONObject().put("type", "image_url")
+                        .put("image_url", new JSONObject().put("url", url)));
+            }
+        } catch (Exception ignored) {}
+        final String convId = activeConversationId;
+        generationConversationId = convId;
+        editInFlight = false;
+        history.add(new String[]{"user", display});
+        ConversationStore.appendMessage(this, convId, "user", display);
+        final List<String[]> contextSnapshot = new ArrayList<>();
+        for (String[] m : history) contextSnapshot.add(new String[]{m[0], m[1]});
+        addBubble("user", display);
+        if (thumb != null) addImageBubble(thumb);
+        scrollToBottom();
+        TextView aiBubble = addBubble("assistant", "…");
+        scrollToBottom();
+        setGenerating(true);
+        sendCloud(aiBubble, null, visionContent, convId, contextSnapshot,
+                AppState.CAT_V2T);
+    }
+
     // ================= lampiran file & gambar =================
     private void pickAttachFile() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -3865,13 +7314,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void pickAttachImage(boolean forMedia) {
+    private void pickAttachImage() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
-            startActivityForResult(intent, forMedia ? REQ_MEDIA_SOURCE_IMAGE : REQ_ATTACH_IMAGE);
+            startActivityForResult(intent, REQ_ATTACH_IMAGE);
         } catch (Exception e) {
             showError("Tidak bisa membuka pemilih gambar: " + e.getMessage());
         }
@@ -3908,7 +7357,7 @@ public class MainActivity extends Activity {
     private void handleCameraResult(Intent data) {
         if (cameraPhotoFile != null && cameraPhotoFile.exists()
                 && cameraPhotoFile.length() > 0) {
-            handleAttachImage(Uri.fromFile(cameraPhotoFile), false);
+            handleAttachImage(Uri.fromFile(cameraPhotoFile));
             return;
         }
         Object thumb = data == null ? null : data.getExtras() == null
@@ -3949,8 +7398,9 @@ public class MainActivity extends Activity {
         attachLabel.setText("Video: " + name + (size > 0 ? " (" + humanSize(size) + ")" : ""));
         attachEditCheck.setVisibility(View.GONE);
         attachRow.setVisibility(View.VISIBLE);
-        setStatusText(I18n.tr(this, "Video terlampir. Model chat belum bisa membaca video — "
-                + "kirim akan menawarkan panel Media."));
+        setStatusText(I18n.tr(this, "Video terlampir. Kirim untuk dijelaskan "
+                + "dari frame-nya (audio tidak ditranskripsi), atau pilih "
+                + "kategori Text to Video untuk membuat video baru."));
     }
 
     /** Pasang bitmap sebagai lampiran gambar chat (dipakai kamera thumbnail). */
@@ -4059,7 +7509,7 @@ public class MainActivity extends Activity {
     }
 
     /** Decode gambar, perkecil maks sisi 1568px, kompres JPEG, jadikan data URL. */
-    private void handleAttachImage(Uri uri, boolean forMedia) {
+    private void handleAttachImage(Uri uri) {
         String name = queryDisplayName(uri, "gambar.jpg");
         setStatusText(I18n.tr(this, "Menyiapkan gambar " + name + " …"));
         new Thread(() -> {
@@ -4084,19 +7534,6 @@ public class MainActivity extends Activity {
                         + Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP);
                 final Bitmap shown = bmp;
                 runOnUiThread(() -> {
-                    if (forMedia) {
-                        mediaSourceDataUrl = dataUrl;
-                        mediaSourceName = name;
-                        if (mediaSourceLabel != null) {
-                            mediaSourceLabel.setText("Gambar sumber: " + name
-                                    + " (" + shown.getWidth() + "×" + shown.getHeight() + ")");
-                        }
-                        if (mediaSourceThumb != null) {
-                            mediaSourceThumb.setImageBitmap(shown);
-                            mediaSourceThumb.setVisibility(View.VISIBLE);
-                        }
-                        setStatusText(I18n.tr(this, "Gambar sumber media siap: " + name));
-                    } else {
                         clearAttachment();
                         attachImageBitmap = shown;
                         attachImageDataUrl = dataUrl;
@@ -4112,7 +7549,6 @@ public class MainActivity extends Activity {
                                         + "kirim akan menawarkan pindah ke Cloud/LAN."
                                 : "Gambar terlampir. Tulis pertanyaan lalu Kirim "
                                         + "(butuh model vision di provider).");
-                    }
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> showError("Gagal melampirkan gambar: " + e.getMessage()));
@@ -4152,6 +7588,129 @@ public class MainActivity extends Activity {
         iv.setLayoutParams(ivlp);
         wrap.addView(iv);
         chatBox.addView(wrap);
+    }
+
+    /**
+     * Hasil kategori berupa file nempel di percakapan: gambar tampil,
+     * audio/video kartu file, semua dengan Simpan/Bagikan (+Putar
+     * untuk audio/video). File ada di folder media (Galeri + backup).
+     */
+    private void addMediaBubble(File f) {
+        if (f == null || !f.exists()) return;
+        String name = f.getName().toLowerCase(Locale.US);
+        boolean video = name.endsWith(".mp4");
+        boolean audio = name.endsWith(".wav") || name.endsWith(".mp3")
+                || name.endsWith(".m4a") || name.endsWith(".ogg");
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackground(roundedStroke(C_SURFACE, 16, C_BORDER));
+        col.setPadding(dp(12), dp(10), dp(12), dp(8));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(dp(2), dp(4), dp(2), dp(4));
+        col.setLayoutParams(clp);
+        if (!video && !audio) {
+            Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
+            if (bmp != null) {
+                ImageView iv = new ImageView(this);
+                iv.setImageBitmap(bmp);
+                iv.setAdjustViewBounds(true);
+                iv.setMaxWidth(dp(280));
+                iv.setMaxHeight(dp(280));
+                iv.setBackground(rounded(C_SURFACE2, 12));
+                iv.setClipToOutline(true);
+                iv.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override public void getOutline(View view, Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(),
+                                view.getHeight(), dp(12));
+                    }
+                });
+                col.addView(iv);
+            }
+        }
+        String kindLabel = video ? "Video" : audio ? "Audio" : "Gambar";
+        TextView label = label(kindLabel + " — " + f.getName()
+                + " (" + humanSize(f.length()) + ")", 12, C_MUTED, false);
+        label.setPadding(0, dp(6), 0, dp(2));
+        col.addView(label);
+        LinearLayout actions = row();
+        if (video) {
+            Button play = smallActionButton("Putar");
+            play.setOnClickListener(v -> playVideoFile(f));
+            actions.addView(play);
+        } else if (audio) {
+            Button play = smallActionButton("Putar");
+            play.setOnClickListener(v -> toggleAudioFile(f, play));
+            actions.addView(play);
+        }
+        Button save = smallActionButton("Simpan");
+        save.setOnClickListener(v -> saveMediaFileToGallery(f, true));
+        actions.addView(save);
+        Button share = smallActionButton("Bagikan");
+        share.setOnClickListener(v -> shareMediaFile(f));
+        actions.addView(share);
+        col.addView(actions);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.HORIZONTAL);
+        wrap.setGravity(Gravity.START);
+        wrap.addView(col);
+        chatBox.addView(wrap);
+    }
+
+    private Button smallActionButton(String text) {
+        Button b = button(text, C_SURFACE2, C_TEXT);
+        b.setTextSize(13);
+        b.setMinHeight(dp(44));
+        b.setPadding(dp(14), dp(4), dp(14), dp(4));
+        return b;
+    }
+
+    // Pemutar audio hasil TTS di chat.
+    private android.media.MediaPlayer audioPlayer;
+    private File audioPlayingFile;
+    private Button audioPlayBtn;
+
+    private void toggleAudioFile(File f, Button btn) {
+        if (audioPlayer != null && f.equals(audioPlayingFile)
+                && audioPlayer.isPlaying()) {
+            stopAudioFile();
+            return;
+        }
+        stopAudioFile();
+        stopTts();
+        try {
+            audioPlayer = new android.media.MediaPlayer();
+            audioPlayer.setDataSource(f.getAbsolutePath());
+            audioPlayer.setOnCompletionListener(mp -> stopAudioFile());
+            audioPlayer.setOnErrorListener((mp, what, extra) -> {
+                stopAudioFile();
+                Toast.makeText(this, I18n.tr(this, "Audio tidak bisa diputar."),
+                        Toast.LENGTH_SHORT).show();
+                return true;
+            });
+            audioPlayer.prepare();
+            audioPlayer.start();
+            audioPlayingFile = f;
+            audioPlayBtn = btn;
+            if (btn != null) btn.setText(I18n.tr(this, "Berhenti"));
+        } catch (Exception e) {
+            stopAudioFile();
+            showError("Audio tidak bisa diputar: " + e.getMessage());
+        }
+    }
+
+    private void stopAudioFile() {
+        if (audioPlayer != null) {
+            try { audioPlayer.stop(); } catch (Exception ignored) {}
+            try { audioPlayer.release(); } catch (Exception ignored) {}
+            audioPlayer = null;
+        }
+        audioPlayingFile = null;
+        if (audioPlayBtn != null) {
+            audioPlayBtn.setText(I18n.tr(this, "Putar"));
+            audioPlayBtn = null;
+        }
     }
 
     // ================= simpan revisi file =================
@@ -4231,342 +7790,145 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    // ================= panel Media =================
-    private View buildMediaPanel() {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.addView(heading("Media"));
-        mediaTabDesc = caption("");
-        c.addView(mediaTabDesc);
-
-        mediaModeBtns = new Button[3];
-        c.addView(segmented(new String[]{"Gambar", "Edit", "Video"},
-                mediaModePos, pos -> {
-                    mediaModePos = pos;
-                    refreshMediaUi();
-                }, mediaModeBtns));
-
-        LinearLayout promptCard = card();
-        c.addView(promptCard);
-        promptCard.addView(fieldLabel("Prompt"));
-        mediaPromptField = field("mis. kucing oren memakai jaket kulit, gaya foto sinematik…",
-                false, true);
-        promptCard.addView(mediaPromptField);
-
-        mediaSourceBox = new LinearLayout(this);
-        mediaSourceBox.setOrientation(LinearLayout.VERTICAL);
-        promptCard.addView(mediaSourceBox);
-        LinearLayout srcRow = row();
-        Button srcBtn = button("Pilih gambar sumber", C_SURFACE2, C_TEXT);
-        srcBtn.setOnClickListener(v -> pickAttachImage(true));
-        srcRow.addView(srcBtn);
-        Button srcClearBtn = button("Hapus sumber", C_SURFACE2, C_TEXT);
-        srcClearBtn.setOnClickListener(v -> {
-            mediaSourceDataUrl = null;
-            mediaSourceName = null;
-            if (mediaSourceThumb != null) mediaSourceThumb.setVisibility(View.GONE);
-            refreshMediaUi();
-        });
-        srcRow.addView(srcClearBtn);
-        equalRow(srcRow);
-        mediaSourceBox.addView(srcRow);
-        mediaSourceThumb = new ImageView(this);
-        mediaSourceThumb.setAdjustViewBounds(true);
-        mediaSourceThumb.setMaxHeight(dp(160));
-        mediaSourceThumb.setBackground(rounded(C_SURFACE2, 12));
-        mediaSourceThumb.setClipToOutline(true);
-        mediaSourceThumb.setVisibility(View.GONE);
-        mediaSourceBox.addView(mediaSourceThumb);
-        mediaSourceLabel = caption("");
-        mediaSourceBox.addView(mediaSourceLabel);
-
-        mediaImageSection = new LinearLayout(this);
-        mediaImageSection.setOrientation(LinearLayout.VERTICAL);
-        c.addView(mediaImageSection);
-        mediaImageSection.addView(sectionTitle("Gambar"));
-        LinearLayout imageCard = card();
-        mediaImageSection.addView(imageCard);
-        imageCard.addView(fieldLabel("Model gambar OpenRouter"));
-        mediaImageModelField = field(MediaApi.DEFAULT_IMAGE_MODEL, false, false);
-        mediaImageModelField.setText(prefs.getString("media_image_model",
-                MediaApi.DEFAULT_IMAGE_MODEL));
-        imageCard.addView(mediaImageModelField);
-        imageCard.addView(fieldLabel("Rasio gambar"));
-        mediaAspectSpinner = spinner(new String[]{"1:1", "16:9", "9:16", "4:3", "3:4"});
-        imageCard.addView(mediaAspectSpinner);
-
-        mediaVideoSection = new LinearLayout(this);
-        mediaVideoSection.setOrientation(LinearLayout.VERTICAL);
-        c.addView(mediaVideoSection);
-        mediaVideoSection.addView(sectionTitle("Video — fal.ai"));
-        LinearLayout videoCard = card();
-        mediaVideoSection.addView(videoCard);
-        videoCard.addView(fieldLabel("API key fal.ai (disimpan terenkripsi)"));
-        falKeyField = field("key_id:key_secret dari fal.ai/dashboard/keys", true, false);
-        falKeyField.setText(CryptoStore.decrypt(prefs.getString("fal_apikey", "")));
-        videoCard.addView(falKeyField);
-        videoCard.addView(caption("Belum punya key fal? Daftar di fal.ai, buat API key di menu "
-                + "dashboard/keys, isi saldo, lalu tempel key-nya di sini. "
-                + "Tanpa key, generate video tidak bisa jalan."));
-        videoCard.addView(fieldLabel("Endpoint model video fal"));
-        falEndpointField = field(MediaApi.DEFAULT_FAL_ENDPOINT, false, false);
-        falEndpointField.setText(prefs.getString("media_fal_endpoint",
-                MediaApi.DEFAULT_FAL_ENDPOINT));
-        videoCard.addView(falEndpointField);
-        LinearLayout falRow = row();
-        LinearLayout durCol = new LinearLayout(this);
-        durCol.setOrientation(LinearLayout.VERTICAL);
-        durCol.addView(fieldLabel("Durasi (detik)"));
-        falDurationSpinner = spinner(new String[]{"5", "10"});
-        durCol.addView(falDurationSpinner);
-        falRow.addView(durCol);
-        LinearLayout ratioCol = new LinearLayout(this);
-        ratioCol.setOrientation(LinearLayout.VERTICAL);
-        ratioCol.addView(fieldLabel("Rasio video"));
-        falAspectSpinner = spinner(new String[]{"16:9", "9:16", "1:1"});
-        ratioCol.addView(falAspectSpinner);
-        falRow.addView(ratioCol);
-        equalRow(falRow);
-        videoCard.addView(falRow);
-        videoCard.addView(fieldLabel("JSON tambahan fal (opsional, untuk yang mahir)"));
-        falExtraJsonField = field("mis. {\"negative_prompt\":\"blur\"}", false, false);
-        videoCard.addView(falExtraJsonField);
-        videoCard.addView(caption("Image-to-video: pilih gambar sumber lalu ganti endpoint ke varian "
-                + "image-to-video modelmu (eksperimental, tergantung skema endpoint)."));
-
-        mediaCostCheck = checkBox("Konfirmasi biaya sebelum generate");
-        mediaCostCheck.setChecked(prefs.getBoolean("media_cost_confirm", true));
-        mediaCostCheck.setOnCheckedChangeListener((b, checked) ->
-                prefs.edit().putBoolean("media_cost_confirm", checked).apply());
-        c.addView(mediaCostCheck);
-
-        mediaGenBtn = button("Generate gambar", C_TEXT, Color.BLACK);
-        mediaGenBtn.setOnClickListener(v -> confirmMediaGenerate());
-        c.addView(fullWidth(mediaGenBtn));
-
-        mediaStatus = label("", 13, C_TEXT, false);
-        mediaStatus.setLineSpacing(0, 1.2f);
-        mediaStatus.setBackground(roundedStroke(C_SURFACE, 18, C_BORDER));
-        mediaStatus.setPadding(dp(14), dp(12), dp(14), dp(12));
-        c.addView(mediaStatus);
-        mediaResultImage = new ImageView(this);
-        mediaResultImage.setAdjustViewBounds(true);
-        mediaResultImage.setMaxHeight(dp(340));
-        mediaResultImage.setBackground(rounded(C_SURFACE, 20));
-        mediaResultImage.setClipToOutline(true);
-        mediaResultImage.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(20));
-            }
-        });
-        mediaResultImage.setVisibility(View.GONE);
-        c.addView(mediaResultImage);
-        LinearLayout resRow = row();
-        Button saveGalleryBtn = button("Simpan ke Galeri", C_SURFACE2, C_TEXT);
-        saveGalleryBtn.setOnClickListener(v -> saveLastMediaToGallery(true));
-        resRow.addView(saveGalleryBtn);
-        Button shareBtn = button("Bagikan", C_SURFACE2, C_TEXT);
-        shareBtn.setOnClickListener(v -> shareLastMedia());
-        resRow.addView(shareBtn);
-        Button playBtn = button("Putar video", C_SURFACE2, C_TEXT);
-        playBtn.setOnClickListener(v -> playLastVideo());
-        resRow.addView(playBtn);
-        equalRow(resRow);
-        c.addView(resRow);
-
-        c.addView(sectionTitle("Galeri hasil media"));
-        mediaGalleryBox = new LinearLayout(this);
-        mediaGalleryBox.setOrientation(LinearLayout.VERTICAL);
-        c.addView(mediaGalleryBox);
-        applyMediaTab(false);
-        return panelScroll(c);
-    }
-
+    // ================= gambar & video =================
+    // ================= gambar & video (dari kategori composer) =================
+    /** Simpan pengaturan Gambar & Video dari menu Provider. */
     private void saveMediaSettings() {
-        if (mediaImageModelField == null) return;
+        if (mediaAspectSpinner == null) return;
         prefs.edit()
-                .putString("media_image_model", mediaImageModelField.getText().toString().trim())
-                .putString("media_fal_endpoint", falEndpointField.getText().toString().trim())
-                .putString("fal_apikey",
-                        CryptoStore.encrypt(falKeyField.getText().toString().trim()))
+                .putString("media_aspect", String.valueOf(mediaAspectSpinner.getSelectedItem()))
+                .putString("media_fal_duration", String.valueOf(falDurationSpinner.getSelectedItem()))
+                .putString("media_fal_aspect", String.valueOf(falAspectSpinner.getSelectedItem()))
                 .apply();
+        refreshCategoryUi();
     }
 
-    /** Tampilkan hanya bagian yang relevan dengan tab Media aktif. */
-    private void applyMediaTab(boolean animate) {
-        if (mediaImageSection == null) return;
-        int mode = mediaModePos;
-        mediaSourceBox.setVisibility(mode == 0 ? View.GONE : View.VISIBLE);
-        mediaImageSection.setVisibility(mode == 2 ? View.GONE : View.VISIBLE);
-        mediaVideoSection.setVisibility(mode == 2 ? View.VISIBLE : View.GONE);
-        mediaTabDesc.setText(mode == 0
-                ? "Buat gambar baru dari prompt lewat OpenRouter."
-                : mode == 1
-                ? "Ubah gambar yang sudah ada: pilih gambar sumber, lalu tulis perintah editnya."
-                : "Buat video dari prompt lewat fal.ai, jalan di background. "
-                        + "Gambar sumber opsional untuk image-to-video.");
-        mediaGenBtn.setText(mode == 0 ? "Generate gambar"
-                : mode == 1 ? "Edit gambar" : "Generate video");
-        if (mediaSourceLabel != null && mediaSourceDataUrl == null) {
-            mediaSourceLabel.setText(mode == 1
-                    ? "Belum ada gambar sumber — wajib dipilih untuk Edit."
-                    : "Belum ada gambar sumber — opsional, kosongkan untuk text-to-video.");
-        }
-        if (animate) {
-            for (View v : new View[]{mediaSourceBox, mediaImageSection, mediaVideoSection}) {
-                if (v.getVisibility() == View.VISIBLE) {
-                    v.setAlpha(0f);
-                    v.animate().alpha(1f).setDuration(160).start();
-                }
-            }
-        }
-    }
-
-    private void refreshMediaUi() {
-        if (mediaStatus == null) return;
-        applyMediaTab(true);
-        JSONObject job = MediaService.loadJob(this);
-        if (job != null) {
-            String st = job.optString("status", "");
-            String file = job.optString("file", "");
-            if ("done".equals(st) && !file.isEmpty()) {
-                File f = new File(file);
-                if (f.exists()) lastMediaFile = f;
-                mediaStatus.setText(I18n.tr(this, "Video terakhir selesai: " + f.getName()
-                        + " (" + humanSize(f.length()) + "). Tekan Putar video."));
-            } else if ("error".equals(st)) {
-                mediaStatus.setText(I18n.tr(this, "Job video terakhir gagal: " + job.optString("error", "")));
-            } else if (!st.isEmpty()) {
-                mediaStatus.setText(I18n.tr(this, "Job video berjalan di background (" + st
-                        + ")… boleh tinggal aplikasi, ada notifikasi saat selesai."));
-            }
-        }
-        refreshMediaGallery();
-    }
-
-    private void refreshMediaGallery() {
-        if (mediaGalleryBox == null) return;
-        mediaGalleryBox.removeAllViews();
+    /** Galeri ringkas: daftar hasil generate; ketuk untuk lihat/putar. */
+    private void showGalleryDialog() {
         File[] files = AppState.mediaDir(this).listFiles();
-        if (files == null || files.length == 0) {
-            mediaGalleryBox.addView(caption("Belum ada hasil. Generate gambar/video pertama yuk."));
+        List<File> media = new ArrayList<>();
+        if (files != null) {
+            for (File f : files) if (f.isFile()) media.add(f);
+        }
+        media.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        if (media.isEmpty()) {
+            dialog().setTitle("Galeri")
+                    .setMessage("Belum ada hasil. Generate dari kategori "
+                            + "Text to Image / Text to Video di composer.")
+                    .setPositiveButton("OK", null).show();
             return;
         }
-        java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final CustomDialog[] holder = new CustomDialog[1];
         int shown = 0;
-        for (File f : files) {
-            if (shown++ >= 12) break;
-            boolean video = f.getName().toLowerCase(Locale.US).endsWith(".mp4");
-            Button b = button((video ? "Video — " : "Gambar — ") + f.getName()
+        for (File f : media) {
+            if (shown++ >= 30) break;
+            String lower = f.getName().toLowerCase(Locale.US);
+            boolean video = lower.endsWith(".mp4");
+            boolean audio = lower.endsWith(".wav") || lower.endsWith(".mp3")
+                    || lower.endsWith(".m4a") || lower.endsWith(".ogg");
+            Button b = button((video ? "Video — " : audio ? "Audio — " : "Gambar — ")
+                    + f.getName()
                     + "  (" + humanSize(f.length()) + ")", C_SURFACE, C_TEXT);
             b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            b.setBackground(roundedStroke(C_SURFACE, 18, C_BORDER));
+            b.setBackground(roundedStroke(C_SURFACE, 14, C_BORDER));
             LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
             glp.setMargins(0, dp(3), 0, dp(3));
             b.setLayoutParams(glp);
             b.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
                 lastMediaFile = f;
-                if (video) {
-                    playLastVideo();
-                } else {
-                    Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
-                    if (bmp != null) {
-                        mediaResultImage.setImageBitmap(bmp);
-                        mediaResultImage.setVisibility(View.VISIBLE);
-                    }
-                    mediaStatus.setText(I18n.tr(this, "Menampilkan " + f.getName()));
-                }
+                if (video) playLastVideo();
+                else if (audio) showGalleryAudio(f);
+                else showGalleryImage(f);
             });
-            mediaGalleryBox.addView(b);
+            box.addView(b);
         }
+        holder[0] = dialog().setTitle("Galeri").setView(box)
+                .setNegativeButton("Tutup", null).show();
     }
 
-    private void confirmMediaGenerate() {
+    private void showGalleryImage(File f) {
+        Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
+        if (bmp == null) {
+            showError("Gambar tidak bisa dibuka: " + f.getName());
+            return;
+        }
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setAdjustViewBounds(true);
+        iv.setMaxHeight(dp(420));
+        iv.setBackground(rounded(C_SURFACE, 16));
+        iv.setClipToOutline(true);
+        iv.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(16));
+            }
+        });
+        dialog().setTitle(f.getName()).setView(iv)
+                .setPositiveButton("Simpan ke Galeri HP",
+                        (d, w) -> saveLastMediaToGallery(true))
+                .setNeutralButton("Bagikan", (d, w) -> shareLastMedia())
+                .setNegativeButton("Tutup", null)
+                .show();
+    }
+
+    private void showGalleryAudio(File f) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        Button play = button("Putar", C_TEXT, Color.BLACK);
+        play.setOnClickListener(v -> toggleAudioFile(f, play));
+        box.addView(fullWidth(play));
+        dialog().setTitle(f.getName()).setView(box)
+                .setPositiveButton("Simpan ke Galeri HP",
+                        (d, w) -> saveMediaFileToGallery(f, true))
+                .setNeutralButton("Bagikan", (d, w) -> shareMediaFile(f))
+                .setNegativeButton("Tutup", (d, w) -> stopAudioFile())
+                .show();
+    }
+
+    private void startImageGenerate(String prompt, boolean edit,
+                                    String source, TextView chatBubble) {
         saveMediaSettings();
-        int mode = mediaModePos;
-        String prompt = mediaPromptField.getText().toString().trim();
-        if (prompt.isEmpty()) {
-            Toast.makeText(this, I18n.tr(this, "Prompt masih kosong"), Toast.LENGTH_SHORT).show();
+        String category = edit ? AppState.CAT_I2I : AppState.CAT_T2I;
+        ProviderStore.Provider prov = categoryProvider(category);
+        if (prov == null) {
+            offerSuitableModel(category,
+                    "Belum ada provider gambar yang mampu " + category);
+            if (chatBubble != null) {
+                chatBubble.setText(I18n.tr(this,
+                        "Belum ada provider gambar. Pilih/tambah provider "
+                                + "di pemilih model kategori."));
+            }
             return;
         }
-        if (mode == 1 && mediaSourceDataUrl == null) {
-            showError("Tab Edit butuh gambar sumber. Tekan \"Pilih gambar sumber\" dulu.");
-            return;
-        }
-        if (mode == 2 && falKeyField.getText().toString().trim().isEmpty()) {
-            showError("Tab Video butuh API key fal.ai. Isi dulu di bagian Video — fal.ai "
-                    + "di tab ini (daftar di fal.ai, menu dashboard/keys).");
-            return;
-        }
-        if (mediaBusy) {
-            Toast.makeText(this, "Media sedang diproses, tunggu sebentar", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        Runnable go = () -> {
-            if (mode == 2) startVideoGenerate(prompt);
-            else startImageGenerate(prompt, mode == 1);
-        };
-        if (mediaCostCheck.isChecked()) {
-            String what = mode == 2
-                    ? "Generate video adalah yang paling mahal — biayanya tergantung model "
-                            + "dan durasi di fal.ai, dan saldo fal-mu akan terpotong."
-                    : "Generate/edit gambar memakai saldo API OpenRouter milikmu, "
-                            + "biayanya tergantung model gambar yang dipilih.";
+        String key = ProviderStore.key(this, prov);
+        if (prov.needsKey() && key.isEmpty()) {
             dialog()
-                    .setTitle("Konfirmasi biaya")
-                    .setMessage(what + "\n\nLanjut?")
-                    .setPositiveButton("Lanjut, generate", (d, w) -> go.run())
+                    .setTitle("API key kosong")
+                    .setMessage("Isi API key " + prov.name + " dulu.")
+                    .setPositiveButton("Edit provider", (d, w) ->
+                            showProviderEdit(prov.copy(), false))
                     .setNegativeButton("Batal", null)
                     .show();
-        } else {
-            go.run();
-        }
-    }
-
-    private void startImageGenerate(String prompt, boolean edit) {
-        String orKey = CryptoStore.decrypt(prefs.getString("apikey_0", ""));
-        if (currentPreset != 0) {
-            dialog()
-                    .setTitle("Butuh OpenRouter")
-                    .setMessage("Generate/edit gambar memakai API key OpenRouter. "
-                            + "Provider aktifmu sekarang " + PRESET_NAMES[currentPreset]
-                            + ". Pindah ke OpenRouter dulu?")
-                    .setPositiveButton("Pindah ke OpenRouter", (d, w) -> {
-                        savePresetFields(currentPreset);
-                        currentPreset = 0;
-                        presetSpinner.setSelection(0);
-                        loadPresetFields(0);
-                        prefs.edit().putInt("preset", 0).apply();
-                        updateStatusForMode();
-                        startImageGenerate(prompt, edit);
-                    })
-                    .setNegativeButton("Batal", null)
-                    .show();
+            if (chatBubble != null) {
+                chatBubble.setText(I18n.tr(this,
+                        "API key " + prov.name + " masih kosong."));
+            }
             return;
         }
-        String key = keyField.getText().toString().trim();
-        if (key.isEmpty()) key = orKey;
-        if (key.isEmpty()) {
-            dialog()
-                    .setTitle("API key OpenRouter kosong")
-                    .setMessage("Isi API key OpenRouter dulu di Pengaturan, lalu kembali ke panel Media.")
-                    .setPositiveButton("Buka Pengaturan", (d, w) -> togglePanel(settingsPanel))
-                    .setNegativeButton("Batal", null)
-                    .show();
-            return;
-        }
-        String base = baseField.getText().toString();
-        String model = mediaImageModelField.getText().toString().trim();
         String aspect = String.valueOf(mediaAspectSpinner.getSelectedItem());
-        String source = edit ? mediaSourceDataUrl : null;
-        final String fKey = key;
         mediaBusy = true;
-        mediaStatus.setText((edit ? "Mengedit" : "Membuat") + " gambar via OpenRouter…");
+        setStatusText((edit ? "Mengedit" : "Membuat") + " gambar via "
+                + prov.name + "…");
         new Thread(() -> {
             try {
-                MediaApi.ImageResult result = MediaApi.generateImage(
-                        base, fKey, model, prompt, aspect, source);
+                MediaApi.ImageResult result = MediaApi.generateImageProvider(
+                        prov.kind, prov.base, key, prov.modelFor(category),
+                        prompt, aspect, source);
                 String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
                 File last = null;
                 for (int i = 0; i < result.images.size(); i++) {
@@ -4584,33 +7946,75 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     mediaBusy = false;
                     lastMediaFile = saved;
-                    if (saved != null) {
-                        Bitmap bmp = BitmapFactory.decodeFile(saved.getAbsolutePath());
-                        if (bmp != null) {
-                            mediaResultImage.setImageBitmap(bmp);
-                            mediaResultImage.setVisibility(View.VISIBLE);
-                        }
+                    String doneText = I18n.tr(this, "Gambar jadi: "
+                            + (saved == null ? "" : saved.getName())
+                            + (text == null || text.trim().isEmpty()
+                                    ? "" : "\n" + text.trim()));
+                    setStatusText(doneText);
+                    if (chatBubble != null) {
+                        chatBubble.setText(doneText);
+                        ConversationStore.appendMessage(this,
+                                activeConversationId, "assistant", doneText);
+                        history.add(new String[]{"assistant", doneText});
+                        if (saved != null) addMediaBubble(saved);
+                        scrollToBottomIfPinned();
                     }
-                    mediaStatus.setText(I18n.tr(this, "Gambar jadi: " + (saved == null ? "" : saved.getName())
-                            + (text == null || text.trim().isEmpty() ? "" : "\n" + text.trim())));
-                    refreshMediaGallery();
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     mediaBusy = false;
-                    mediaStatus.setText(I18n.tr(this, "Gagal: " + friendlyError(e)));
-                    showError("Generate/edit gambar gagal:\n" + friendlyError(e));
+                    setStatusText(I18n.tr(this, "Gagal: " + friendlyError(e)));
+                    if (chatBubble != null) {
+                        chatBubble.setText(I18n.tr(this,
+                                "Generate/edit gambar gagal: ")
+                                + friendlyError(e));
+                    } else {
+                        showError("Generate/edit gambar gagal:\n"
+                                + friendlyError(e));
+                    }
                 });
             }
         }).start();
     }
 
-    private void startVideoGenerate(String prompt) {
-        String falKey = falKeyField.getText().toString().trim();
-        if (falKey.isEmpty()) {
-            showError("API key fal.ai masih kosong.\n\nCara dapatnya: daftar di fal.ai, "
-                    + "buat API key di dashboard/keys, isi saldo, lalu tempel key-nya "
-                    + "di panel Media ini. Key disimpan terenkripsi di HP.");
+    private void startVideoGenerate(String prompt, TextView chatBubble) {
+        String source = categorySource(AppState.CAT_T2V);
+        ProviderStore.Provider prov = categoryProvider(AppState.CAT_T2V);
+        if (prov == null && "cloud:fal".equals(source)) {
+            // Legacy fal.ai: key/endpoint lama, belum jadi provider.
+            ProviderStore.Provider legacy = ProviderStore.fromKind("fal");
+            legacy.name = "fal.ai";
+            legacy.id = "";
+            legacy.categoryModels.put(AppState.CAT_T2V,
+                    falEndpointField.getText().toString().trim());
+            startVideoGenerateWithProvider(prompt, legacy,
+                    falKeyField.getText().toString().trim(), chatBubble,
+                    false);
+            return;
+        }
+        if (prov == null) {
+            offerSuitableModel(AppState.CAT_T2V,
+                    "Belum ada provider Text to Video yang mampu");
+            return;
+        }
+        startVideoGenerateWithProvider(prompt, prov,
+                ProviderStore.key(this, prov), chatBubble, false);
+    }
+
+    /**
+     * Submit job video ke provider terpilih (fal/HF queue, Replicate,
+     * Gemini Veo operation, Gemini Omni sinkron di MediaService).
+     * Sample memakai jalur sama dengan prompt adegan Text to Video.
+     */
+    private void startVideoGenerateWithProvider(String prompt,
+                                                ProviderStore.Provider prov,
+                                                String key,
+                                                TextView chatBubble,
+                                                boolean sample) {
+        saveMediaSettings();
+        if (prov.needsKey() && (key == null || key.trim().isEmpty())) {
+            showError("API key " + prov.name + " masih kosong. "
+                    + "Isi di menu Provider.");
             return;
         }
         if (MediaService.hasActiveJob(this)) {
@@ -4618,74 +8022,201 @@ public class MainActivity extends Activity {
                     + "Tunggu selesai dulu ya (ada notifikasi saat jadi).");
             return;
         }
-        String endpoint = falEndpointField.getText().toString().trim();
+        String model = prov.modelFor(AppState.CAT_T2V);
         String duration = String.valueOf(falDurationSpinner.getSelectedItem());
         String aspect = String.valueOf(falAspectSpinner.getSelectedItem());
         String extra = falExtraJsonField.getText().toString();
-        String source = mediaSourceDataUrl;
+        String source = sample ? null : mediaSourceDataUrl;
+        mediaSourceDataUrl = null;
+        final String convId = activeConversationId;
         mediaBusy = true;
-        mediaStatus.setText(I18n.tr(this, "Mengirim job video ke fal.ai…"));
+        setStatusText(I18n.tr(this, "Mengirim job video ke " + prov.name + "…"));
         requestNotificationPermission();
+        String fKey = key == null ? "" : key.trim();
         new Thread(() -> {
             try {
-                JSONObject payload = MediaApi.buildFalPayload(
-                        prompt, duration, aspect, source, extra);
-                MediaApi.FalSubmit submit = MediaApi.falSubmit(endpoint, falKey, payload);
                 JSONObject job = new JSONObject()
-                        .put("request_id", submit.requestId)
-                        .put("status_url", submit.statusUrl)
-                        .put("response_url", submit.responseUrl)
-                        .put("cancel_url", submit.cancelUrl)
+                        .put("provider_kind", prov.kind)
+                        .put("provider_id", prov.id)
+                        .put("provider_name", prov.name)
+                        .put("model", model)
                         .put("prompt", prompt)
-                        .put("endpoint", endpoint)
+                        .put("duration", duration)
+                        .put("aspect", aspect)
                         .put("created", System.currentTimeMillis())
                         .put("status", "queued")
                         .put("file", "")
-                        .put("error", "");
+                        .put("error", "")
+                        .put("conversation_id", convId == null ? "" : convId)
+                        .put("attached", false);
+                switch (prov.kind) {
+                    case "fal": {
+                        JSONObject payload = MediaApi.buildFalPayload(
+                                prompt, duration, aspect, source, extra);
+                        MediaApi.FalSubmit submit =
+                                MediaApi.falSubmit(model, fKey, payload);
+                        job.put("request_id", submit.requestId)
+                                .put("status_url", submit.statusUrl)
+                                .put("response_url", submit.responseUrl)
+                                .put("cancel_url", submit.cancelUrl);
+                        break;
+                    }
+                    case "huggingface": {
+                        JSONObject payload = MediaApi.buildFalPayload(
+                                prompt, duration, aspect, source, extra);
+                        MediaApi.FalSubmit submit =
+                                MediaApi.hfFalSubmit(model, fKey, payload);
+                        job.put("request_id", submit.requestId)
+                                .put("status_url", submit.statusUrl)
+                                .put("response_url", submit.responseUrl)
+                                .put("cancel_url", submit.cancelUrl);
+                        break;
+                    }
+                    case "replicate": {
+                        JSONObject input = new JSONObject()
+                                .put("prompt", prompt)
+                                .put("aspect_ratio", aspect);
+                        if (source != null && !source.isEmpty()) {
+                            input.put("first_frame_image", source);
+                        }
+                        MediaApi.Prediction pred =
+                                MediaApi.replicateSubmit(prov.base, fKey, model, input);
+                        job.put("request_id", pred.id)
+                                .put("poll_url", pred.getUrl);
+                        break;
+                    }
+                    case "gemini": {
+                        if (model.startsWith("veo-")) {
+                            String operation = MediaApi.veoSubmit(
+                                    fKey, model, prompt, aspect, duration);
+                            job.put("operation", operation);
+                        }
+                        // Gemini Omni: MediaService menjalankan request
+                        // sinkron dari prompt/model/aspect/duration job.
+                        break;
+                    }
+                    default:
+                        throw new Exception("Provider " + prov.name
+                                + " belum mendukung Text to Video.");
+                }
                 MediaService.saveJob(this, job);
                 runOnUiThread(() -> {
                     mediaBusy = false;
                     try {
                         MediaService.start(this);
-                        mediaStatus.setText(I18n.tr(this, "Job video terkirim dan berjalan di background. "
-                                + "Boleh tinggal aplikasi — ada notifikasi saat selesai."));
+                        String jobText = I18n.tr(this, "Job video terkirim dan berjalan di background. "
+                                + "Boleh tinggal aplikasi — ada notifikasi saat selesai. "
+                                + "Hasilnya ada di Galeri.");
+                        setStatusText(jobText);
+                        if (chatBubble != null) {
+                            chatBubble.setText(jobText);
+                            ConversationStore.appendMessage(this,
+                                    convId, "assistant", jobText);
+                            if (convId != null
+                                    && convId.equals(activeConversationId)) {
+                                history.add(new String[]{"assistant", jobText});
+                            }
+                        } else if (sample) {
+                            Toast.makeText(this, I18n.tr(this,
+                                    "Sample video jalan di background via "
+                                            + prov.name + "."),
+                                    Toast.LENGTH_LONG).show();
+                        }
                     } catch (Exception e) {
-                        mediaStatus.setText(I18n.tr(this, "Job terkirim, tapi service background gagal start: "
+                        setStatusText(I18n.tr(this, "Job terkirim, tapi service background gagal start: "
                                 + e.getMessage() + " Buka aplikasi lagi untuk melanjutkan polling."));
                     }
-                    refreshMediaGallery();
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     mediaBusy = false;
-                    mediaStatus.setText(I18n.tr(this, "Gagal mengirim video: " + friendlyError(e)));
-                    showError("Generate video gagal dimulai:\n" + friendlyError(e));
+                    setStatusText(I18n.tr(this, "Gagal mengirim video: " + friendlyError(e)));
+                    if (chatBubble != null) {
+                        chatBubble.setText(I18n.tr(this,
+                                "Generate video gagal dimulai: ")
+                                + friendlyError(e));
+                    } else {
+                        showError("Generate video gagal dimulai:\n"
+                                + friendlyError(e));
+                    }
                 });
             }
         }).start();
     }
 
-    /** Salin file media terakhir ke galeri HP via MediaStore. @return Uri galeri atau null. */
+    /**
+     * Hasil video background nempel sebagai file di percakapan asal:
+     * job selesai/gagal yang belum ditempel ditambahkan sekali sebagai
+     * pesan "Video jadi: file.mp4" + kartu file (Putar/Simpan/Bagikan).
+     */
+    private void checkVideoJobResult() {
+        JSONObject job = MediaService.loadJob(this);
+        if (job == null || job.optBoolean("attached", false)) return;
+        String status = job.optString("status", "");
+        boolean done = "done".equals(status);
+        boolean error = "error".equals(status);
+        if (!done && !error) return;
+        String convId = job.optString("conversation_id", "");
+        if (convId.isEmpty()) convId = activeConversationId;
+        File f = done ? new File(job.optString("file", "")) : null;
+        String msg;
+        if (done && f != null && f.exists()) {
+            msg = MediaResultLogic.resultText(
+                    MediaResultLogic.KIND_VIDEO, f.getName());
+            lastMediaFile = f;
+        } else if (done) {
+            msg = I18n.tr(this, "Video selesai tapi file hasilnya tidak ditemukan. "
+                    + "Cek Galeri.");
+            f = null;
+        } else {
+            msg = I18n.tr(this, "Generate video gagal: ")
+                    + job.optString("error", "");
+        }
+        try {
+            job.put("attached", true);
+            MediaService.saveJob(this, job);
+        } catch (Exception ignored) {}
+        if (convId == null) return;
+        ConversationStore.appendMessage(this, convId, "assistant", msg);
+        if (convId.equals(activeConversationId)) {
+            history.add(new String[]{"assistant", msg});
+            addBubble("assistant", msg);
+            scrollToBottomIfPinned();
+        }
+        refreshConversationList();
+    }
+
     private Uri saveLastMediaToGallery(boolean toast) {
-        File f = lastMediaFile;
+        return saveMediaFileToGallery(lastMediaFile, toast);
+    }
+
+    /** Salin file hasil kategori ke galeri HP via MediaStore. */
+    private Uri saveMediaFileToGallery(File f, boolean toast) {
         if (f == null || !f.exists()) {
             if (toast) Toast.makeText(this, I18n.tr(this, "Belum ada hasil media"), Toast.LENGTH_SHORT).show();
             return null;
         }
-        boolean video = f.getName().toLowerCase(Locale.US).endsWith(".mp4");
+        String lower = f.getName().toLowerCase(Locale.US);
+        boolean video = lower.endsWith(".mp4");
+        boolean audio = lower.endsWith(".wav") || lower.endsWith(".mp3")
+                || lower.endsWith(".m4a") || lower.endsWith(".ogg");
         try {
             ContentValues values = new ContentValues();
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
             values.put(MediaStore.MediaColumns.MIME_TYPE,
-                    video ? "video/mp4" : (f.getName().endsWith(".jpg") ? "image/jpeg" : "image/png"));
+                    video ? "video/mp4" : audio ? "audio/wav"
+                    : (lower.endsWith(".jpg") ? "image/jpeg" : "image/png"));
             if (Build.VERSION.SDK_INT >= 29) {
                 values.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                        (video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES)
+                        (video ? Environment.DIRECTORY_MOVIES
+                                : audio ? Environment.DIRECTORY_MUSIC
+                                : Environment.DIRECTORY_PICTURES)
                                 + "/AIChat");
                 values.put(MediaStore.MediaColumns.IS_PENDING, 1);
             }
             Uri collection = video
                     ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    : audio ? MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                     : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
             Uri uri = getContentResolver().insert(collection, values);
             if (uri == null) throw new Exception("MediaStore menolak file.");
@@ -4710,14 +8241,19 @@ public class MainActivity extends Activity {
     }
 
     private void shareLastMedia() {
-        Uri uri = saveLastMediaToGallery(false);
-        if (uri == null || lastMediaFile == null) {
+        shareMediaFile(lastMediaFile);
+    }
+
+    private void shareMediaFile(File f) {
+        Uri uri = saveMediaFileToGallery(f, false);
+        if (uri == null || f == null) {
             Toast.makeText(this, I18n.tr(this, "Belum ada hasil media untuk dibagikan"), Toast.LENGTH_SHORT).show();
             return;
         }
-        boolean video = lastMediaFile.getName().toLowerCase(Locale.US).endsWith(".mp4");
+        String lower = f.getName().toLowerCase(Locale.US);
         Intent intent = new Intent(Intent.ACTION_SEND);
-        intent.setType(video ? "video/mp4" : "image/*");
+        intent.setType(lower.endsWith(".mp4") ? "video/mp4"
+                : lower.endsWith(".wav") ? "audio/wav" : "image/*");
         intent.putExtra(Intent.EXTRA_STREAM, uri);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
@@ -4728,10 +8264,13 @@ public class MainActivity extends Activity {
     }
 
     private void playLastVideo() {
-        File f = lastMediaFile;
+        playVideoFile(lastMediaFile);
+    }
+
+    private void playVideoFile(File f) {
         if (f == null || !f.exists()
                 || !f.getName().toLowerCase(Locale.US).endsWith(".mp4")) {
-            Toast.makeText(this, "Belum ada video hasil. Generate dulu di panel Media.",
+            Toast.makeText(this, "Belum ada video hasil. Generate dulu dari kategori Text to Video.",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -4757,7 +8296,10 @@ public class MainActivity extends Activity {
         File[] files = modelsDir().listFiles();
         if (files != null) {
             for (File f : files) {
-                if (f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".gguf")) {
+                // Model teks .gguf + file model kategori offline v1.8
+                // (onnx/json/bin/gguf katalog) ikut backup; .part tidak.
+                if (f.isFile() && (f.getName().toLowerCase(Locale.US).endsWith(".gguf")
+                        || AppState.catalogByFile(f.getName()) != null)) {
                     out.add(f);
                 }
             }
@@ -4878,7 +8420,7 @@ public class MainActivity extends Activity {
                         + "Percakapan, pengaturan, model local, dan galeri "
                         + "dipulihkan.\n\n"
                         + "API key tidak ikut backup, jadi setelah impor isi ulang API "
-                        + "key di Pengaturan Provider (dan key fal.ai di Media bila dipakai).")
+                        + "key di menu Provider (dan key fal.ai bila dipakai).")
                 .setPositiveButton("Pilih file backup", (d, w) -> {
                     Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -4929,7 +8471,7 @@ public class MainActivity extends Activity {
                             .setMessage(sum.conversations + " percakapan, " + sum.models
                                     + " model, dan " + sum.media + " file galeri dipulihkan"
                                     + (sum.hasSettings ? ", pengaturan ikut dipulihkan." : ".")
-                                    + "\n\nTerakhir: isi ulang API key di Pengaturan "
+                                    + "\n\nTerakhir: isi ulang API key di menu "
                                     + "Provider. Aplikasi akan dimuat ulang sekarang.")
                             .setPositiveButton("Muat ulang", (d, w) -> recreate())
                             .setCancelable(false)
@@ -5037,8 +8579,22 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onDestroy() {
+        stopTts();
+        if (tts != null) {
+            try { tts.shutdown(); } catch (Exception ignored) {}
+            tts = null;
+            ttsReady = false;
+            ttsInitStarted = false;
+        }
+        super.onDestroy();
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        stopTts();
+        stopAudioFile(); // keluar aplikasi: bacaan berhenti
         AgentService.appForeground = false;
         pollHandler.removeCallbacks(pollRunnable);
         if (!initializing) { saveAllSettings(); saveMediaSettings(); }
