@@ -55,7 +55,7 @@ copy ..\llama-build\bin\Release\*.dll resources\llama\win-x64\
 npm install
 npm test
 npm start          # jalankan dev
-npm run dist:win   # installer NSIS wizard + portable Windows
+npm run dist:win   # installer NSIS wizard Windows
 ```
 
 CI: `.github/workflows/desktop.yml` membangun installer Windows
