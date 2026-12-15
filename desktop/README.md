@@ -1,4 +1,4 @@
-# Mz Local Agent — Desktop (Windows / Linux / macOS)
+# Mz Local Agent — Desktop (Windows / Linux)
 
 Aplikasi chat AI desktop: cloud provider, local server PC, dan local offline
 GGUF via llama.cpp. Versi desktop dari Mz Local Agent Android v1.6, dengan
@@ -35,7 +35,7 @@ format backup yang kompatibel dua arah HP ↔ PC.
 
 ## Download
 
-Installer Windows/Linux/macOS dilampirkan di
+Installer Windows/Linux dilampirkan di
 [Release v1.6](https://github.com/bimz700/mz-local-agent/releases/tag/v1.6)
 yang sama dengan APK Android.
 
@@ -49,16 +49,16 @@ cmake -S ../llama.cpp -B ../llama-build -DCMAKE_BUILD_TYPE=Release \
   -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
   -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
 cmake --build ../llama-build --config Release --target llama-server -j 4
-mkdir -p resources/llama/linux-x64   # win-x64 / macos-arm64 di OS lain
+mkdir -p resources/llama/linux-x64   # win-x64 di Windows
 cp ../llama-build/bin/llama-server* ../llama-build/bin/*.so resources/llama/linux-x64/
 npm install
 npm test
 npm start          # jalankan dev
-npm run dist:linux # AppImage + tar.gz (dist:win / dist:mac di OS masing-masing)
+npm run dist:linux # AppImage + tar.gz (dist:win di Windows)
 ```
 
 CI: `.github/workflows/desktop.yml` membangun installer
-Windows/Linux/macOS dan (saat dijalankan manual) melampirkannya ke
+Windows/Linux dan (saat dijalankan manual) melampirkannya ke
 Release v1.6 yang sudah ada.
 
 ## Credit
@@ -97,3 +97,30 @@ Lisensi MIT — lihat `LICENSE`.
   Galeri/Bagikan/Putar video, dan Galeri hasil media.
 - Menu titik tiga (⋯) di tiap percakapan sidebar (Buka/Ganti nama/Hapus)
   dan per pesan (Salin pesan/Hapus pesan).
+
+
+## v1.7.1
+
+- Perbaikan fokus mengetik di Windows: dialog ganti nama/hapus/konfirmasi kini
+  dialog dalam aplikasi (bukan dialog native), composer otomatis fokus lagi
+  setelah panel/menu/dialog ditutup, dan ketikan diarahkan ke composer bila
+  fokus hilang.
+- Aplikasi tidak mau terbuka lagi diperbaiki: single-instance (klik ikon lagi
+  memfokuskan jendela yang sudah jalan), proses anak llama-server dimatikan
+  tuntas saat aplikasi ditutup, sidecar yatim dibersihkan saat startup, state
+  rusak dibackup dan direset aman, log di `startup.log` folder data aplikasi.
+- Generate gambar multi-provider: OpenRouter, OpenAI, fal.ai, Stability AI,
+  Replicate, Together AI, dan Custom OpenAI-compatible. Pilih di Pengaturan
+  Provider atau panel Media; API key per provider tersimpan aman, model bisa
+  diedit, hasil masuk Galeri. Edit gambar untuk provider yang mendukung
+  (Stability/Together hanya generate baru di aplikasi ini).
+- Installer Windows kini setup wizard (sambutan, License Agreement MIT,
+  pilih folder instalasi, shortcut Desktop/Start Menu, progress, selesai +
+  opsi jalankan aplikasi) dan terdaftar di Settings > Apps dengan
+  uninstaller resmi. Ada juga `MzLocalAgent-Uninstaller.exe` mandiri:
+  mematikan proses aplikasi + llama-server, menghapus folder instalasi,
+  shortcut, dan entri registry, lalu menanyakan apakah data di
+  `%APPDATA%\mz-local-agent` ikut dihapus (default: tidak).
+- Scrollbar tipis gelap elegan di chat, sidebar, dan semua panel.
+- Desktop hanya Windows dan Linux mulai sekarang.
+
