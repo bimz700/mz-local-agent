@@ -1,8 +1,13 @@
 name: Desktop (Windows/Linux/macOS)
-# Hasil build ditambahkan sebagai asset ke Release v1.6 yang sudah ada
-# (bukan release/tag baru), berdampingan dengan MzLocalAgent-v1.6.apk.
+# Hasil build dilampirkan ke Release sesuai input tag (default v1.7),
+# berdampingan dengan APK Android versi yang sama.
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag release tujuan installer desktop'
+        required: true
+        default: 'v1.7'
   push:
     paths: ['desktop/**', '.github/workflows/desktop.yml']
 permissions:
@@ -56,7 +61,7 @@ jobs:
           name: mz-local-agent-desktop-${{ matrix.plat }}
           path: desktop/dist/*
       # Upload ke Release v1.6 yang sudah ada (tag v1.6), bukan membuat release baru.
-      - name: Attach to existing Release v1.6
+      - name: Attach to Release ${{ inputs.release_tag }}
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,4 +70,4 @@ jobs:
           shopt -s nullglob
           files=(dist/*.AppImage dist/*.deb dist/*.tar.gz dist/*.exe dist/*.dmg dist/*.zip)
           echo "Uploading: ${files[*]}"
-          gh release upload v1.6 "${files[@]}" --clobber --repo ${{ github.repository }}
+          gh release upload "${{ inputs.release_tag }}" "${files[@]}" --clobber --repo ${{ github.repository }}
