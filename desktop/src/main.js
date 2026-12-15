@@ -7,7 +7,7 @@ const os = require('os');
 const crypto = require('crypto');
 const https = require('https');
 const http = require('http');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const CATALOG = require('./catalog');
 
 const PRESETS = [
@@ -20,11 +20,22 @@ const PRESETS = [
   { name: 'LM Studio (LAN PC)', base: 'http://192.168.1.10:1234/v1', model: '', key: false },
   { name: 'Custom', base: '', model: '', key: false },
 ];
+// Provider generate/edit gambar. Model dapat diedit user; key per provider di safeStorage.
+const IMAGE_PROVIDERS = [
+  { id: 'openrouter', name: 'OpenRouter', model: 'google/gemini-2.5-flash-image', base: 'https://openrouter.ai/api/v1', secret: 'apikey_0', edit: true, note: 'Chat-completions image modality.' },
+  { id: 'openai', name: 'OpenAI', model: 'gpt-image-1', base: 'https://api.openai.com/v1', secret: 'apikey_1', edit: true, note: '/images/generations dan /images/edits.' },
+  { id: 'fal', name: 'fal.ai', model: 'fal-ai/flux/dev', base: 'https://queue.fal.run', secret: 'fal_apikey', edit: true, note: 'Model = endpoint fal; untuk edit pakai endpoint image-to-image.' },
+  { id: 'stability', name: 'Stability AI', model: 'core', base: 'https://api.stability.ai/v2beta/stable-image/generate', secret: 'imgkey_stability', edit: false, note: 'Model: core, ultra, atau sd3. Edit butuh mask, belum didukung di sini.' },
+  { id: 'replicate', name: 'Replicate', model: 'black-forest-labs/flux-schnell', base: 'https://api.replicate.com/v1', secret: 'imgkey_replicate', edit: true, note: 'Model format owner/nama; edit tergantung model.' },
+  { id: 'together', name: 'Together AI', model: 'black-forest-labs/FLUX.1-schnell-Free', base: 'https://api.together.xyz/v1', secret: 'apikey_4', edit: false, note: '/images/generations. Edit gambar tidak didukung.' },
+  { id: 'custom', name: 'Custom (OpenAI-compatible)', model: '', base: '', secret: 'imgkey_custom', edit: true, note: 'Base URL sendiri, endpoint /images/generations.' },
+];
 // Whitelist pengaturan yang ikut backup — persis Android v1.6.
 const SET_STR = ['system','temperature','local_model','agent_mode','agent_tasks','media_image_model','media_fal_endpoint','conv_active_id','ui_language',
   ...Array.from({length:8},(_,i)=>'base_'+i), ...Array.from({length:8},(_,i)=>'model_'+i)];
 const SET_INT = ['mode','preset','local_answer_length'];
-const LOCAL_STR = ['max_tokens','media_ratio','media_video_duration','media_video_ratio','media_fal_extra']; // khusus desktop, tidak ikut backup Android
+const LOCAL_STR = ['max_tokens','media_ratio','media_video_duration','media_video_ratio','media_fal_extra','media_image_provider','media_img_base_custom',
+  ...IMAGE_PROVIDERS.map(p=>'media_img_model_'+p.id)]; // khusus desktop, tidak ikut backup Android
 const SET_BOOL = ['dl_wifi_only','agent_battery_override','media_cost_confirm'];
 
 let win = null;
@@ -35,14 +46,28 @@ const convFile = () => path.join(dataDir(), 'conversations.json');
 const setFile = () => path.join(dataDir(), 'settings.json');
 const secretFile = () => path.join(dataDir(), 'secrets.json');
 
-function readJson(f, dflt) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return dflt; } }
+function logLine(msg) {
+  try { fs.mkdirSync(dataDir(), { recursive: true });
+    fs.appendFileSync(path.join(dataDir(), 'startup.log'), new Date().toISOString() + ' ' + msg + '\n'); } catch {}
+}
+process.on('uncaughtException', e => logLine('uncaughtException: ' + (e && e.stack || e)));
+process.on('unhandledRejection', e => logLine('unhandledRejection: ' + (e && e.stack || e)));
+function readJson(f, dflt) {
+  let raw; try { raw = fs.readFileSync(f, 'utf8'); } catch { return dflt; }
+  try { return JSON.parse(raw); } catch (e) {
+    // State rusak jangan membuat aplikasi gagal dibuka: simpan salinan, pakai default aman.
+    try { fs.renameSync(f, f + '.corrupt-' + Date.now()); } catch {}
+    logLine('JSON rusak dibackup dan direset: ' + f + ' (' + e.message + ')');
+    return dflt;
+  }
+}
 function writeJson(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); const t = f + '.tmp'; fs.writeFileSync(t, JSON.stringify(v)); fs.renameSync(t, f); }
 
 function loadSettings() {
   const s = readJson(setFile(), null);
-  const d = { strings: { temperature: '0.7', max_tokens: '0', ui_language: 'auto', media_image_model: 'google/gemini-2.5-flash-image', media_fal_endpoint: 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video', media_ratio: '1:1', media_video_duration: '5', media_video_ratio: '16:9', media_fal_extra: '' },
+  const d = { strings: { temperature: '0.7', max_tokens: '0', ui_language: 'auto', media_image_model: 'google/gemini-2.5-flash-image', media_fal_endpoint: 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video', media_ratio: '1:1', media_image_provider: 'openrouter', media_img_base_custom: '', media_video_duration: '5', media_video_ratio: '16:9', media_fal_extra: '' },
               ints: { mode: 0, preset: 0, local_answer_length: 1 }, bools: { media_cost_confirm: true } };
-  if (!s) return d;
+  if (!s || typeof s !== 'object') return d;
   for (const k of [...SET_STR, ...LOCAL_STR]) if (typeof s.strings?.[k] === 'string') d.strings[k] = s.strings[k];
   for (const k of SET_INT) if (Number.isFinite(s.ints?.[k])) d.ints[k] = s.ints[k];
   for (const k of SET_BOOL) if (typeof s.bools?.[k] === 'boolean') d.bools[k] = s.bools[k];
@@ -66,8 +91,16 @@ function setSecret(k, v) {
 }
 function loadConvs() {
   const c = readJson(convFile(), null);
-  if (c && Array.isArray(c.conversations)) return c;
-  return { version: 1, active_id: '', conversations: [] };
+  if (!c || !Array.isArray(c.conversations)) return { version: 1, active_id: '', conversations: [] };
+  c.conversations = c.conversations.filter(cv => cv && typeof cv === 'object').map(cv => ({
+    id: String(cv.id || crypto.randomUUID()), title: String(cv.title || 'Percakapan'),
+    created: Number(cv.created) || Date.now(), updated: Number(cv.updated) || Date.now(),
+    messages: (Array.isArray(cv.messages) ? cv.messages : [])
+      .filter(m => m && typeof m === 'object')
+      .map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: String(m.content ?? ''), ts: Number(m.ts) || Date.now() })),
+  }));
+  c.active_id = c.conversations.some(cv => cv.id === c.active_id) ? c.active_id : (c.conversations[0]?.id || '');
+  return { version: 1, active_id: c.active_id, conversations: c.conversations };
 }
 function saveConvs(c) {
   c.conversations = c.conversations.slice(-200);
@@ -165,6 +198,23 @@ async function streamChat({ base, key, model, messages, temperature, maxTokens }
 
 // ---------- local offline: llama-server sidecar ----------
 let llamaProc = null, llamaModel = null, llamaPort = 0;
+const llamaPidFile = () => path.join(dataDir(), 'llama-server.pid.json');
+function killTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') { try { execFile('taskkill', ['/pid', String(pid), '/T', '/F'], () => {}); } catch {} }
+  else { try { process.kill(-pid, 'SIGTERM'); } catch { try { process.kill(pid, 'SIGTERM'); } catch {} } }
+}
+async function cleanOrphanLlama() {
+  const info = readJson(llamaPidFile(), null);
+  try { fs.unlinkSync(llamaPidFile()); } catch {}
+  if (!info || !info.pid || !info.port) return;
+  // Hanya bunuh bila port lama benar-benar menjawab health llama-server (hindari PID reuse).
+  try {
+    const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 1200);
+    const r = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: ctrl.signal }); clearTimeout(to);
+    if (r.ok) { logLine('Membersihkan llama-server yatim pid=' + info.pid + ' port=' + info.port); killTree(info.pid); }
+  } catch {}
+}
 function llamaBin() {
   const plat = process.platform === 'win32' ? 'win-x64' : process.platform === 'darwin' ? 'macos-arm64' : 'linux-x64';
   const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
@@ -183,11 +233,13 @@ async function ensureLlama(modelFile) {
   if (process.platform === 'linux') env.LD_LIBRARY_PATH = found.dir + (env.LD_LIBRARY_PATH ? ':' + env.LD_LIBRARY_PATH : '');
   if (process.platform === 'darwin') env.DYLD_LIBRARY_PATH = found.dir + (env.DYLD_LIBRARY_PATH ? ':' + env.DYLD_LIBRARY_PATH : '');
   llamaProc = spawn(found.bin, ['-m', path.join(modelsDir(), modelFile), '--host', '127.0.0.1', '--port', String(llamaPort),
-    '-c', '4096', '-t', String(threads), '--jinja'], { cwd: found.dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    '-c', '4096', '-t', String(threads), '--jinja'],
+    { cwd: found.dir, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
+  try { writeJson(llamaPidFile(), { pid: llamaProc.pid, port: llamaPort, model: modelFile, started: Date.now() }); } catch {}
   llamaModel = modelFile;
   let log = '';
   llamaProc.stderr.on('data', d => { log = (log + d).slice(-4000); });
-  llamaProc.on('exit', () => { llamaProc = null; llamaModel = null; });
+  llamaProc.on('exit', () => { llamaProc = null; llamaModel = null; try { fs.unlinkSync(llamaPidFile()); } catch {} });
   const deadline = Date.now() + 180000;
   for (;;) {
     if (!llamaProc) throw new Error('llama-server berhenti saat memuat model. ' + log.slice(-500));
@@ -196,7 +248,10 @@ async function ensureLlama(modelFile) {
     await new Promise(r => setTimeout(r, 500));
   }
 }
-function stopLlama() { if (llamaProc) { try { llamaProc.kill(); } catch {} llamaProc = null; llamaModel = null; } }
+function stopLlama() {
+  if (llamaProc) { const pid = llamaProc.pid; llamaProc = null; llamaModel = null; killTree(pid); }
+  try { fs.unlinkSync(llamaPidFile()); } catch {}
+}
 
 // ---------- download model: 4 koneksi Range, pause/lanjut/batal ----------
 const downloads = new Map(); // id -> state
@@ -350,23 +405,146 @@ async function importBackup() {
 }
 
 // ---------- media ----------
-async function mediaImage({ prompt, imageDataUrl, model, ratio }) {
-  const base = normalizeBase(settings.strings.base_0 || PRESETS[0].base);
-  const key = getSecret('apikey_0');
-  const content = [{ type: 'text', text: prompt }];
-  if (imageDataUrl) content.push({ type: 'image_url', image_url: { url: imageDataUrl } });
-  const res = await fetch(base + '/chat/completions', { method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'HTTP-Referer': 'https://aichat.local', 'X-Title': 'Mz Local Agent' },
-    body: JSON.stringify({ model: model || settings.strings.media_image_model, messages: [{ role: 'user', content }], modalities: ['image', 'text'], ...(ratio ? { image_config: { aspect_ratio: ratio } } : {}) }) });
+function ratioSize(ratio) {
+  const map = { '1:1':[1024,1024], '16:9':[1536,864], '9:16':[864,1536], '4:3':[1280,960], '3:4':[960,1280], '3:2':[1536,1024], '2:3':[1024,1536], '21:9':[1792,768] };
+  return map[ratio] || map['1:1'];
+}
+function dataUrlParts(u) {
+  const m = /^data:([^;]+);base64,(.*)$/s.exec(u || '');
+  if (!m) throw new Error('Gambar sumber tidak valid.');
+  return { mime: m[1], buf: Buffer.from(m[2], 'base64') };
+}
+async function saveImageResult(buf, extHint) {
+  fs.mkdirSync(mediaDir(), { recursive: true });
+  const ext = ['png','jpg','jpeg','webp'].includes(extHint) ? extHint : 'png';
+  const name = 'img-' + Date.now() + '.' + ext;
+  fs.writeFileSync(path.join(mediaDir(), name), buf);
+  const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/' + ext;
+  return { file: name, path: path.join(mediaDir(), name), dataUrl: `data:${mime};base64,` + buf.toString('base64'), media: listMedia() };
+}
+async function saveImageUrl(url) {
+  if (String(url).startsWith('data:')) { const { mime, buf } = dataUrlParts(url); return saveImageResult(buf, mime.split('/')[1]); }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Gagal mengunduh hasil gambar: HTTP ' + res.status);
+  const ct = res.headers.get('content-type') || '';
+  return saveImageResult(Buffer.from(await res.arrayBuffer()), ct.split('/')[1]?.split(';')[0]);
+}
+async function falQueue(endpoint, payload, key) {
+  const sub = await fetch('https://queue.fal.run/' + endpoint.replace(/^\/+|\/+$/g, ''), { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Key ' + key }, body: JSON.stringify(payload) });
+  if (!sub.ok) throw new Error('HTTP ' + sub.status + ': ' + (await sub.text()).slice(0, 300));
+  const sj = await sub.json();
+  if (!sj.status_url || !sj.response_url) return sj; // sebagian endpoint menjawab langsung
+  const deadline = Date.now() + 45 * 60 * 1000;
+  for (;;) {
+    if (Date.now() > deadline) throw new Error('Generate melewati batas 45 menit.');
+    await new Promise(r => setTimeout(r, 5000));
+    try {
+      const st = await (await fetch(sj.status_url, { headers: { Authorization: 'Key ' + key } })).json();
+      send('media-progress', { status: st.status });
+      if (st.status === 'COMPLETED') break;
+      if (st.status === 'FAILED') throw new Error('fal.ai gagal: ' + JSON.stringify(st).slice(0, 250));
+    } catch (e) { if (/fal\.ai gagal/.test(e.message)) throw e; }
+  }
+  return (await fetch(sj.response_url, { headers: { Authorization: 'Key ' + key } })).json();
+}
+async function openAiImages({ base, key, model, prompt, imageDataUrl, ratio, providerName }) {
+  const [w, h] = ratioSize(ratio);
+  const size = `${w}x${h}`;
+  let res;
+  if (imageDataUrl) {
+    const { mime, buf } = dataUrlParts(imageDataUrl);
+    const form = new FormData();
+    form.append('model', model); form.append('prompt', prompt); form.append('size', size);
+    form.append('image', new Blob([buf], { type: mime }), 'source.' + (mime.split('/')[1] || 'png'));
+    res = await fetch(base + '/images/edits', { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: form });
+  } else {
+    res = await fetch(base + '/images/generations', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      body: JSON.stringify({ model, prompt, n: 1, size }) });
+  }
   if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 300));
   const j = await res.json();
-  const msg = j.choices?.[0]?.message || {};
-  const url = msg.images?.[0]?.image_url?.url || msg.images?.[0]?.url;
-  if (!url) throw new Error('Provider tidak mengembalikan gambar.');
-  fs.mkdirSync(mediaDir(), { recursive: true });
-  const name = 'img-' + Date.now() + '.png';
-  fs.writeFileSync(path.join(mediaDir(), name), Buffer.from(url.split(',')[1] || '', 'base64'));
-  return { file: name, path: path.join(mediaDir(), name), dataUrl: url, text: msg.content || '', media: listMedia() };
+  const d = j.data?.[0] || {};
+  if (d.b64_json) return saveImageResult(Buffer.from(d.b64_json, 'base64'), 'png');
+  if (d.url) return saveImageUrl(d.url);
+  throw new Error(providerName + ' tidak mengembalikan gambar.');
+}
+async function mediaImage({ prompt, imageDataUrl, model, ratio, provider, base: baseOverride, apiKey }) {
+  const prov = IMAGE_PROVIDERS.find(p => p.id === (provider || settings.strings.media_image_provider)) || IMAGE_PROVIDERS[0];
+  model = (model || settings.strings['media_img_model_' + prov.id] || (prov.id === 'openrouter' ? settings.strings.media_image_model : '') || prov.model || '').trim();
+  if (!model) throw new Error('Model gambar ' + prov.name + ' belum diisi.');
+  const key = apiKey || getSecret(prov.secret);
+  if (!key) throw new Error('API key ' + prov.name + ' belum diisi. Isi di panel Media / Pengaturan Provider.');
+  if (imageDataUrl && !prov.edit) throw new Error(prov.name + ' di aplikasi ini hanya untuk generate gambar baru. ' + prov.note);
+  const [w, h] = ratioSize(ratio);
+  if (prov.id === 'openrouter') {
+    const base = normalizeBase(settings.strings.base_0 || PRESETS[0].base);
+    const content = [{ type: 'text', text: prompt }];
+    if (imageDataUrl) content.push({ type: 'image_url', image_url: { url: imageDataUrl } });
+    const res = await fetch(base + '/chat/completions', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'HTTP-Referer': 'https://aichat.local', 'X-Title': 'Mz Local Agent' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content }], modalities: ['image', 'text'], ...(ratio ? { image_config: { aspect_ratio: ratio } } : {}) }) });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 300));
+    const j = await res.json();
+    const msg = j.choices?.[0]?.message || {};
+    const url = msg.images?.[0]?.image_url?.url || msg.images?.[0]?.url;
+    if (!url) throw new Error('OpenRouter tidak mengembalikan gambar.');
+    const out = await saveImageUrl(url); out.text = msg.content || ''; return out;
+  }
+  if (prov.id === 'openai' || prov.id === 'custom' || prov.id === 'together') {
+    const base = normalizeBase(baseOverride || (prov.id === 'custom' ? settings.strings.media_img_base_custom : prov.base));
+    if (!base) throw new Error('Base URL provider gambar Custom belum diisi.');
+    if (prov.id === 'together') {
+      const res = await fetch(base + '/images/generations', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+        body: JSON.stringify({ model, prompt, width: w, height: h, n: 1, response_format: 'base64' }) });
+      if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 300));
+      const j = await res.json(); const d = j.data?.[0] || {};
+      if (d.b64_json) return saveImageResult(Buffer.from(d.b64_json, 'base64'), 'png');
+      if (d.url) return saveImageUrl(d.url);
+      throw new Error('Together AI tidak mengembalikan gambar.');
+    }
+    return openAiImages({ base, key, model, prompt, imageDataUrl, ratio, providerName: prov.name });
+  }
+  if (prov.id === 'fal') {
+    const payload = { prompt, image_size: { width: w, height: h }, num_images: 1 };
+    if (imageDataUrl) payload.image_url = imageDataUrl;
+    const rj = await falQueue(model, payload, key);
+    const url = rj.images?.[0]?.url || rj.image?.url;
+    if (!url) throw new Error('fal.ai tidak mengembalikan gambar. ' + JSON.stringify(rj).slice(0, 200));
+    return saveImageUrl(url);
+  }
+  if (prov.id === 'stability') {
+    const form = new FormData();
+    form.append('prompt', prompt); form.append('aspect_ratio', ratio || '1:1'); form.append('output_format', 'png');
+    if (model === 'sd3') form.append('model', 'sd3.5-large');
+    const res = await fetch(prov.base + '/' + model, { method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, Accept: 'image/*' }, body: form });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 300));
+    return saveImageResult(Buffer.from(await res.arrayBuffer()), 'png');
+  }
+  if (prov.id === 'replicate') {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(model)) throw new Error('Model Replicate harus format owner/nama, mis. black-forest-labs/flux-schnell.');
+    const input = { prompt, aspect_ratio: ratio || '1:1', output_format: 'png' };
+    if (imageDataUrl) input.image = imageDataUrl;
+    const sub = await fetch(`${prov.base}/models/${model}/predictions`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key }, body: JSON.stringify({ input }) });
+    if (!sub.ok) throw new Error('HTTP ' + sub.status + ': ' + (await sub.text()).slice(0, 300));
+    let pred = await sub.json();
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (!['succeeded','failed','canceled'].includes(pred.status)) {
+      if (Date.now() > deadline) throw new Error('Replicate melewati batas 10 menit.');
+      await new Promise(r => setTimeout(r, 3000));
+      pred = await (await fetch(pred.urls.get, { headers: { Authorization: 'Bearer ' + key } })).json();
+      send('media-progress', { status: pred.status });
+    }
+    if (pred.status !== 'succeeded') throw new Error('Replicate gagal: ' + (pred.error || pred.status));
+    const url = Array.isArray(pred.output) ? pred.output[0] : pred.output;
+    if (!url) throw new Error('Replicate tidak mengembalikan gambar.');
+    return saveImageUrl(url);
+  }
+  throw new Error('Provider gambar tidak dikenal: ' + prov.id);
 }
 async function mediaVideo({ prompt, imageDataUrl, endpoint: epOverride, duration, ratio, extra, falKey }) {
   const key = falKey || getSecret('fal_apikey');
@@ -376,21 +554,7 @@ async function mediaVideo({ prompt, imageDataUrl, endpoint: epOverride, duration
   if (duration) payload.duration = /^\d+$/.test(String(duration).trim()) ? parseInt(duration, 10) : String(duration).trim();
   if (ratio) payload.aspect_ratio = ratio;
   if (extra) { try { Object.assign(payload, JSON.parse(extra)); } catch { throw new Error('JSON tambahan fal tidak valid.'); } }
-  const sub = await fetch('https://queue.fal.run/' + endpoint, { method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Key ' + key }, body: JSON.stringify(payload) });
-  if (!sub.ok) throw new Error('HTTP ' + sub.status + ': ' + (await sub.text()).slice(0, 300));
-  const sj = await sub.json();
-  const deadline = Date.now() + 45 * 60 * 1000;
-  for (;;) {
-    if (Date.now() > deadline) throw new Error('Generate video melewati batas 45 menit.');
-    await new Promise(r => setTimeout(r, 10000));
-    try {
-      const st = await (await fetch(sj.status_url, { headers: { Authorization: 'Key ' + key } })).json();
-      send('media-progress', { status: st.status });
-      if (st.status === 'COMPLETED') break;
-    } catch {}
-  }
-  const rj = await (await fetch(sj.response_url, { headers: { Authorization: 'Key ' + key } })).json();
+  const rj = await falQueue(endpoint, payload, key);
   const url = rj.video?.url || rj.video_url || rj.videos?.[0]?.url;
   if (!url) throw new Error('fal.ai tidak mengembalikan URL video. ' + JSON.stringify(rj).slice(0, 200));
   fs.mkdirSync(mediaDir(), { recursive: true });
@@ -409,9 +573,9 @@ function listMedia() {
 }
 // ---------- IPC ----------
 function statePayload() {
-  return { settings, presets: PRESETS, catalog: CATALOG, downloaded: downloadedModels(),
+  return { settings, presets: PRESETS, imageProviders: IMAGE_PROVIDERS, catalog: CATALOG, downloaded: downloadedModels(),
     convs: loadConvs(), locale: app.getLocale(), version: app.getVersion(),
-    hasKeys: Object.fromEntries([...Array(8).keys()].map(i => ['apikey_' + i, !!getSecret('apikey_' + i)]).concat([['fal_apikey', !!getSecret('fal_apikey')]])),
+    hasKeys: Object.fromEntries([...Array(8).keys()].map(i => ['apikey_' + i, !!getSecret('apikey_' + i)]).concat([['fal_apikey', !!getSecret('fal_apikey')]], IMAGE_PROVIDERS.map(p=>[p.secret, !!getSecret(p.secret)]))),
     backup: backupSummary(), partials: partialDownloads(), storage: modelsStorage(), media: listMedia(), totalRamGb: Math.round(os.totalmem() / 1073741824) };
 }
 ipcMain.handle('get-state', () => statePayload());
@@ -560,18 +724,53 @@ ipcMain.handle('delete-media', (_e, file) => {
 });
 ipcMain.handle('reveal-media', (_e, file) => { shell.showItemInFolder(path.join(mediaDir(), path.basename(file))); return true; });
 
+let cleanedUp = false;
+function cleanup() {
+  if (cleanedUp) return; cleanedUp = true;
+  logLine('cleanup: stop chat/download/llama');
+  try { if (chatAbort) chatAbort.abort(); } catch {}
+  for (const st of downloads.values()) { st.cancelled = true; st.reqs.forEach(r => { try { r.destroy(); } catch {} }); }
+  downloads.clear();
+  stopLlama();
+}
 function createWindow() {
+  if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); return win; }
   win = new BrowserWindow({ width: 1180, height: 780, minWidth: 860, minHeight: 560, backgroundColor: '#000000',
-    title: 'Mz Local Agent', autoHideMenuBar: true,
+    title: 'Mz Local Agent', autoHideMenuBar: true, show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
   Menu.setApplicationMenu(null);
-  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  win.once('ready-to-show', () => { win.show(); win.focus(); });
+  win.on('closed', () => { win = null; });
+  let reloads = 0;
+  win.webContents.on('render-process-gone', (_e, d) => {
+    logLine('renderer gone: ' + JSON.stringify(d));
+    if (reloads++ < 2 && win && !win.isDestroyed()) win.reload();
+  });
+  win.webContents.on('unresponsive', () => logLine('renderer unresponsive'));
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'))
+    .catch(e => logLine('loadFile gagal: ' + e.message));
+  return win;
 }
-app.whenReady().then(() => {
-  settings = loadSettings();
-  fs.mkdirSync(modelsDir(), { recursive: true }); fs.mkdirSync(mediaDir(), { recursive: true });
-  createWindow();
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
-});
-app.on('window-all-closed', () => { stopLlama(); if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', stopLlama);
+// Satu instance saja: klik ikon lagi saat aplikasi masih jalan (atau proses lama
+// menggantung) memfokuskan jendela lama, bukan diam tanpa jendela.
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  logLine('instance kedua ditutup, fokus ke instance pertama');
+  app.quit();
+} else {
+  app.on('second-instance', () => { logLine('second-instance: fokus jendela'); createWindow(); });
+  app.whenReady().then(async () => {
+    logLine('start v' + app.getVersion() + ' platform=' + process.platform);
+    try {
+      settings = loadSettings();
+      fs.mkdirSync(modelsDir(), { recursive: true }); fs.mkdirSync(mediaDir(), { recursive: true });
+      loadConvs(); // validasi + backup state rusak sejak awal
+      await cleanOrphanLlama();
+    } catch (e) { logLine('startup recovery error: ' + (e.stack || e)); if (!settings) settings = loadSettings(); }
+    createWindow();
+    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); else createWindow(); });
+  });
+}
+app.on('window-all-closed', () => { cleanup(); if (process.platform !== 'darwin') app.quit(); });
+app.on('before-quit', cleanup);
+app.on('will-quit', cleanup);
