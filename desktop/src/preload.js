@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('mz', {
   backupExport: () => ipcRenderer.invoke('backup-export'),
   backupImport: () => ipcRenderer.invoke('backup-import'),
   mediaImage: r => ipcRenderer.invoke('media-image', r),
+  ttsFile: r => ipcRenderer.invoke('tts-file', r),
   mediaVideo: r => ipcRenderer.invoke('media-video', r),
   pickImage: () => ipcRenderer.invoke('pick-image'),
   pickFile: () => ipcRenderer.invoke('pick-file'),
@@ -27,6 +28,7 @@ contextBridge.exposeInMainWorld('mz', {
   saveMediaAs: f => ipcRenderer.invoke('save-media-as', f),
   shareMedia: f => ipcRenderer.invoke('share-media', f),
   playMedia: f => ipcRenderer.invoke('play-media', f),
+  readMedia: f => ipcRenderer.invoke('read-media', f),
   deleteMedia: f => ipcRenderer.invoke('delete-media', f),
   on: (ch, fn) => ipcRenderer.on(ch, (_e, p) => fn(p)),
 });
