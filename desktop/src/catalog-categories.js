@@ -1,38 +1,55 @@
 // Katalog model OFFLINE per kategori (v1.8.0) — di samping katalog chat GGUF.
 // URL + ukuran byte tiap file terverifikasi HEAD (curl -I, HTTP 200) 2026-12-16.
-// Target 10 model per kategori: Chat 14 (katalog chat), Semua dalam Satu 10,
-// Text to Speech 10, Text to Video 10, Text/Image to Image 10, Image to Text
-// 10, Video to Text 13 (Whisper + vision/omni yang juga membaca frame).
+// Tepat 10 model per kategori (v1.8.5): Chat 10 (catalog.js), Semua dalam
+// Satu 10, Text to Speech 10, Text to Video 10, Text/Image to Image 10,
+// Image to Text 10, Video to Text 10 (6 Whisper + 2 vision + 2 omni frame;
+// vision lain tetap ada di Image to Text, tidak dihapus).
+// tier = tingkat beban relatif di dalam kategorinya (Ringan/Seimbang/Berat/
+// Eksperimental), lihat ukuran + RAM di kartu untuk beban absolutnya —
+// mis. Text to Video "Ringan" tetap RAM 16 GB dan mesinnya belum ada.
+// Uncensored hanya untuk varian yang memang bebas (Chat abliterated/Dolphin,
+// gambar Pony); kategori lain tidak dipaksa label itu karena modelnya
+// (suara Piper, Whisper, vision, video) tidak punya lapisan penolakan
+// yang bisa di-abliterate — mengarang labelnya tidak jujur.
 // Model berpasangan adalah SATU paket: satu entri, satu tombol Download,
 // semua file di `files` diunduh berurutan dengan progress gabungan.
 // Status lengkap hanya bila SEMUA file paket ada; file lama yang sudah ada
 // dikenali dan hanya yang kurang yang diunduh.
-// engineReady=false: mesin offline-nya belum bisa jalan di Windows v1.8.4,
+// engineReady=false: mesin offline-nya belum bisa jalan di Windows v1.8.5,
 // jadi model tidak boleh dipilih aktif (status jujur + jalur yang berfungsi).
 // engineReady=true: jalan via llama-server --mmproj yang sudah terpasang.
 const HF = 'https://huggingface.co/';
 // Teks status mesin bersama entri tambahan (10 model per kategori):
 // jujur mana yang jalan sekarang dan mana yang belum bisa dipilih.
 const ENG = {
-  tts: 'Mesin suara Piper (ONNX) belum terpasang di Windows v1.8.4, jadi suara ini belum bisa dipilih/dipakai dan Play sample-nya jujur nonaktif walau sudah didownload. Yang jalan sekarang: Suara Windows (Local) atau Text to Speech Cloud.',
-  ttsEn: 'The Piper (ONNX) voice engine is not bundled on Windows v1.8.4 yet, so this voice cannot be selected/used and its Play sample stays honestly disabled even when downloaded. What works now: Windows voice (Local) or Cloud Text to Speech.',
+  tts: 'Jangan download kalau mau langsung pakai: mesin suara Piper (ONNX + fonemizer) belum terpasang di Windows v1.8.5, jadi suara ini belum bisa dipilih/dipakai dan Play sample-nya nonaktif walau sudah didownload. Yang jalan sekarang: Suara perangkat Windows/SAPI (Local) atau Text to Speech Cloud.',
+  ttsEn: 'Do not download this if you want to use it right away: the Piper voice engine (ONNX + phonemizer) is not bundled on Windows v1.8.5 yet, so this voice cannot be selected/used and its Play sample stays disabled even when downloaded. What works now: Windows/SAPI device voices (Local) or Cloud Text to Speech.',
   vision: 'Jalan offline via llama-server --mmproj yang sudah terpasang, setelah paketnya lengkap (model + mmproj).',
   visionEn: 'Runs offline via the bundled llama-server --mmproj once the package is complete (model + mmproj).',
   omni: 'Jalan offline via llama-server --mmproj untuk Chat, Image to Text, dan Video to Text (frame), setelah paketnya lengkap. Suara keluar tidak jalan lewat GGUF/llama.cpp di sini — Text to Speech memakai Suara Windows. Model ini TIDAK bisa generate gambar/video; itu tetap butuh model khusus terpisah.',
   omniEn: 'Runs offline via llama-server --mmproj for Chat, Image to Text, and Video to Text (frames) once the package is complete. Speech output does not run via GGUF/llama.cpp here — Text to Speech uses a Windows voice. This model cannot generate images/video; that still needs a separate specialized model.',
-  whisper: 'Mesin transkripsi whisper.cpp belum terpasang di Windows v1.8.4, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Video to Text dari frame via vision Local/Cloud; audio belum ditranskripsi.',
-  whisperEn: 'The whisper.cpp transcription engine is not bundled on Windows v1.8.4 yet, so this model cannot be selected/used. What works now: Video to Text from frames via Local/Cloud vision; audio is not transcribed.',
-  image: 'Mesin gambar stable-diffusion.cpp belum terpasang di Windows v1.8.4, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Text to Image / Image to Image lewat Cloud. Di CPU bisa menit-an dan PC panas.',
-  imageEn: 'The stable-diffusion.cpp image engine is not bundled on Windows v1.8.4 yet, so this model cannot be selected/used. What works now: Cloud Text to Image / Image to Image. CPU generation can take minutes and heat the PC.',
+  whisper: 'Mesin transkripsi whisper.cpp belum terpasang di Windows v1.8.5, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Video to Text dari frame via vision Local/Cloud; audio belum ditranskripsi.',
+  whisperEn: 'The whisper.cpp transcription engine is not bundled on Windows v1.8.5 yet, so this model cannot be selected/used. What works now: Video to Text from frames via Local/Cloud vision; audio is not transcribed.',
+  image: 'Mesin gambar stable-diffusion.cpp belum terpasang di Windows v1.8.5, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Text to Image / Image to Image lewat Cloud. Di CPU bisa menit-an dan PC panas.',
+  imageEn: 'The stable-diffusion.cpp image engine is not bundled on Windows v1.8.5 yet, so this model cannot be selected/used. What works now: Cloud Text to Image / Image to Image. CPU generation can take minutes and heat the PC.',
   video: 'BELUM BISA generate offline dan belum bisa dipilih/dipakai: mesin video (stable-diffusion.cpp) + text encoder + VAE pendamping belum terpasang/lengkap di paket ini. Yang jalan sekarang: Text to Video Cloud (Gemini/Veo, fal.ai, Hugging Face, Replicate, Pollinations, Custom).',
   videoEn: 'Cannot generate offline yet and cannot be selected/used: the video engine (stable-diffusion.cpp) plus companion text encoder/VAE are not bundled/complete in this package. What works now: Cloud Text to Video (Gemini/Veo, fal.ai, Hugging Face, Replicate, Pollinations, Custom).',
 };
 const PACKAGES = [
   // ---------- Text to Speech (Piper / Kokoro ONNX) ----------
-  // Mesin ONNX Piper TIDAK dibundel: onnxruntime-node + phonemizer eSpeak NG
-  // belum terverifikasi jalan di Windows/Electron pada build ini, jadi jujur
-  // belum bisa dipilih. Yang berfungsi: Suara Windows (SAPI) / TTS Cloud.
-  { id:'piper-id-news', category:'tts', name:'Indonesia — Suara 1', techName:'Piper id_ID news_tts medium (.onnx + config)',
+  // Mesin Piper/Kokoro TIDAK dibundel di v1.8.5 (keputusan jujur, bukan
+  // lupa): Piper ter-maintain sekarang GPL-3.0 dan fonemizer-nya eSpeak NG
+  // juga GPL — tidak kompatibel dibundel diam-diam ke aplikasi MIT ini;
+  // Kokoro (Apache-2.0) pun tetap butuh fonemizer. Alternatif Apache-2.0
+  // sherpa-onnx butuh paket suara format lain (tokens.txt + data fonemizer)
+  // yang tidak ada di file katalog ini + binary native Windows yang belum
+  // terverifikasi di Electron build ini, jadi belum diklaim jalan.
+  // Akibatnya katalog ini BUKAN pilihan utama: di UI ia terlipat di bawah
+  // suara perangkat, tidak tampil di pemilih Local, dan download-nya wajib
+  // konfirmasi peringatan dulu. Yang berfungsi: Suara perangkat Windows/
+  // SAPI (Local) / TTS Cloud. Tetap 10 model bertingkat supaya file yang
+  // sudah terdownload dikenali dan bisa dihapus.
+  { id:'piper-id-news', tier:'Ringan', category:'tts', name:'Indonesia — Suara 1', techName:'Piper id_ID news_tts medium (.onnx + config)',
     badge:'Indonesia · Ringan', engineReady:false, legacyIds:['piper-id-news-json'],
     files:[
       { role:'model', file:'id_ID-news_tts-medium.onnx', size:63221984,
@@ -40,12 +57,12 @@ const PACKAGES = [
       { role:'config', file:'id_ID-news_tts-medium.onnx.json', size:6141,
         url:HF+'rhasspy/piper-voices/resolve/main/id/id_ID/news_tts/medium/id_ID-news_tts-medium.onnx.json' },
     ],
-    minRamGb:2, license:'MIT (repo rhasspy/piper-voices)',
-    engine:'Mesin suara Piper (ONNX) belum terpasang di Windows v1.8.4, jadi suara ini belum bisa dipilih/dipakai. Yang jalan sekarang: Suara Windows (Local) atau Text to Speech Cloud.',
-    engineEn:'The Piper (ONNX) voice engine is not bundled on Windows v1.8.4 yet, so this voice cannot be selected/used. What works now: Windows voice (Local) or Cloud Text to Speech.',
+    minRamGb:2, license:'MIT (repo rhasspy/piper-voices; lisensi dataset tiap suara bisa beda)',
+    engine:'Jangan download kalau mau langsung pakai: mesin suara Piper (ONNX + fonemizer) belum terpasang di Windows v1.8.5, jadi suara ini belum bisa dipilih/dipakai dan Play sample nonaktif walau sudah didownload. Yang jalan sekarang: Suara perangkat Windows/SAPI (Local) atau Text to Speech Cloud.',
+    engineEn:'Do not download this if you want to use it right away: the Piper voice engine (ONNX + phonemizer) is not bundled on Windows v1.8.5 yet, so this voice cannot be selected/used and Play sample stays disabled even when downloaded. What works now: Windows/SAPI device voices (Local) or Cloud Text to Speech.',
     note:'Suara Bahasa Indonesia, satu paket 2 file (model + config) sekali Download.',
     noteEn:'Indonesian voice, one 2-file package (model + config) in a single Download.' },
-  { id:'piper-en-lessac', category:'tts', name:'English — Lessac', techName:'Piper en_US lessac medium (.onnx + config)',
+  { id:'piper-en-lessac', tier:'Ringan', category:'tts', name:'English — Lessac', techName:'Piper en_US lessac medium (.onnx + config)',
     badge:'English · Ringan', engineReady:false, legacyIds:['piper-en-lessac-json'],
     files:[
       { role:'model', file:'en_US-lessac-medium.onnx', size:63201294,
@@ -53,12 +70,12 @@ const PACKAGES = [
       { role:'config', file:'en_US-lessac-medium.onnx.json', size:4885,
         url:HF+'rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json' },
     ],
-    minRamGb:2, license:'MIT (repo rhasspy/piper-voices)',
-    engine:'Mesin suara Piper (ONNX) belum terpasang di Windows v1.8.4, jadi suara ini belum bisa dipilih/dipakai. Yang jalan sekarang: Suara Windows (Local) atau Text to Speech Cloud.',
-    engineEn:'The Piper (ONNX) voice engine is not bundled on Windows v1.8.4 yet, so this voice cannot be selected/used. What works now: Windows voice (Local) or Cloud Text to Speech.',
+    minRamGb:2, license:'MIT (repo rhasspy/piper-voices; lisensi dataset tiap suara bisa beda)',
+    engine:'Jangan download kalau mau langsung pakai: mesin suara Piper (ONNX + fonemizer) belum terpasang di Windows v1.8.5, jadi suara ini belum bisa dipilih/dipakai dan Play sample nonaktif walau sudah didownload. Yang jalan sekarang: Suara perangkat Windows/SAPI (Local) atau Text to Speech Cloud.',
+    engineEn:'Do not download this if you want to use it right away: the Piper voice engine (ONNX + phonemizer) is not bundled on Windows v1.8.5 yet, so this voice cannot be selected/used and Play sample stays disabled even when downloaded. What works now: Windows/SAPI device voices (Local) or Cloud Text to Speech.',
     note:'Suara Inggris AS, satu paket 2 file (model + config) sekali Download.',
     noteEn:'US English voice, one 2-file package (model + config) in a single Download.' },
-  { id:'kokoro-82m-q', category:'tts', name:'English — Heart', techName:'Kokoro 82M v1.0 ONNX quantized + voice af_heart + tokenizer',
+  { id:'kokoro-82m-q', tier:'Seimbang', category:'tts', name:'English — Heart', techName:'Kokoro 82M v1.0 ONNX quantized + voice af_heart + tokenizer',
     badge:'Kualitas tinggi · Inggris', engineReady:false, legacyIds:['kokoro-voice-af-heart','kokoro-tokenizer'],
     files:[
       { role:'model', file:'kokoro-82m-model_quantized.onnx', size:92361116,
@@ -69,13 +86,13 @@ const PACKAGES = [
         url:HF+'onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/tokenizer.json' },
     ],
     minRamGb:2, license:'Apache-2.0',
-    engine:'Mesin suara Kokoro (ONNX + fonemizer) belum terpasang di Windows v1.8.4, jadi suara ini belum bisa dipilih/dipakai. Yang jalan sekarang: Suara Windows (Local) atau Text to Speech Cloud.',
-    engineEn:'The Kokoro (ONNX + phonemizer) engine is not bundled on Windows v1.8.4 yet, so this voice cannot be selected/used. What works now: Windows voice (Local) or Cloud Text to Speech.',
+    engine:'Jangan download kalau mau langsung pakai: mesin suara Kokoro (ONNX + fonemizer) belum terpasang di Windows v1.8.5, jadi suara ini belum bisa dipilih/dipakai dan Play sample nonaktif walau sudah didownload. Yang jalan sekarang: Suara perangkat Windows/SAPI (Local) atau Text to Speech Cloud.',
+    engineEn:'Do not download this if you want to use it right away: the Kokoro voice engine (ONNX + phonemizer) is not bundled on Windows v1.8.5 yet, so this voice cannot be selected/used and Play sample stays disabled even when downloaded. What works now: Windows/SAPI device voices (Local) or Cloud Text to Speech.',
     note:'Suara neural terutama Inggris, satu paket 3 file (model + voice + tokenizer) sekali Download.',
     noteEn:'Neural voice, mainly English, one 3-file package (model + voice + tokenizer) in a single Download.' },
 
   // ---------- Image to Text (vision GGUF + mmproj, llama-server --mmproj) ----------
-  { id:'qwen2.5-vl-3b', category:'i2t', name:'Baca Gambar 3B — Qwen2.5-VL', techName:'Qwen2.5-VL 3B Instruct Q4_K_M + mmproj Q8_0',
+  { id:'qwen2.5-vl-3b', tier:'Berat', category:'i2t', name:'Baca Gambar 3B — Qwen2.5-VL', techName:'Qwen2.5-VL 3B Instruct Q4_K_M + mmproj Q8_0',
     badge:'Vision offline · Rekomendasi', engineReady:true, legacyIds:['qwen2.5-vl-3b-mmproj'],
     mmproj:'mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf',
     files:[
@@ -89,7 +106,7 @@ const PACKAGES = [
     engineEn:'Runs offline via the bundled llama-server --mmproj once the package is complete (model + mmproj).',
     note:'Baca gambar offline: lampirkan foto di chat setelah model ini aktif. Indonesia cukup bagus. Satu paket 2 file sekali Download.',
     noteEn:'Offline image reading: attach a photo in chat once this model is active. One 2-file package, single Download.' },
-  { id:'gemma3-4b-vision', category:'i2t', name:'Baca Gambar 4B — Gemma 3', techName:'Gemma 3 4B IT Q4_K_M + mmproj f16',
+  { id:'gemma3-4b-vision', tier:'Berat', category:'i2t', name:'Baca Gambar 4B — Gemma 3', techName:'Gemma 3 4B IT Q4_K_M + mmproj f16',
     badge:'Vision offline · Multibahasa', engineReady:true, legacyIds:['gemma3-4b-mmproj'],
     mmproj:'gemma3-4b-mmproj-model-f16.gguf',
     files:[
@@ -103,7 +120,7 @@ const PACKAGES = [
     engineEn:'Runs offline via the bundled llama-server --mmproj once the package is complete (model + mmproj).',
     note:'Multimodal multibahasa termasuk Indonesia. Satu paket 2 file sekali Download.',
     noteEn:'Multimodal, multilingual. One 2-file package, single Download.' },
-  { id:'qwen2.5-vl-7b', category:'i2t', name:'Baca Gambar 7B — Qwen2.5-VL', techName:'Qwen2.5-VL 7B Instruct Q4_K_M + mmproj Q8_0',
+  { id:'qwen2.5-vl-7b', tier:'Eksperimental', category:'i2t', name:'Baca Gambar 7B — Qwen2.5-VL', techName:'Qwen2.5-VL 7B Instruct Q4_K_M + mmproj Q8_0',
     badge:'Vision offline · Berat', engineReady:true, legacyIds:['qwen2.5-vl-7b-mmproj'],
     mmproj:'mmproj-Qwen2.5-VL-7B-Instruct-Q8_0.gguf',
     files:[
@@ -119,52 +136,52 @@ const PACKAGES = [
     noteEn:'Smartest image reading here, slow without a GPU. One 2-file package, single Download.' },
 
   // ---------- Video to Text (Whisper GGML untuk transkripsi audio) ----------
-  { id:'whisper-tiny-q5', category:'v2t', name:'Transkripsi Ringan — Whisper tiny', techName:'Whisper tiny q5_1 (GGML)',
+  { id:'whisper-tiny-q5', tier:'Ringan', category:'v2t', name:'Transkripsi Ringan — Whisper tiny', techName:'Whisper tiny q5_1 (GGML)',
     badge:'Transkripsi · Paling ringan', engineReady:false,
     files:[{ role:'model', file:'ggml-tiny-q5_1.bin', size:32152673,
       url:HF+'ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin' }],
     minRamGb:2, license:'MIT',
-    engine:'Mesin transkripsi whisper.cpp belum terpasang di Windows v1.8.4, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Video to Text dari frame via vision Local/Cloud; audio belum ditranskripsi.',
-    engineEn:'The whisper.cpp transcription engine is not bundled on Windows v1.8.4 yet, so this model cannot be selected/used. What works now: Video to Text from frames via Local/Cloud vision; audio is not transcribed.',
+    engine:'Mesin transkripsi whisper.cpp belum terpasang di Windows v1.8.5, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Video to Text dari frame via vision Local/Cloud; audio belum ditranskripsi.',
+    engineEn:'The whisper.cpp transcription engine is not bundled on Windows v1.8.5 yet, so this model cannot be selected/used. What works now: Video to Text from frames via Local/Cloud vision; audio is not transcribed.',
     note:'Multibahasa termasuk Indonesia, akurasi paling rendah.', noteEn:'Multilingual, lowest accuracy.' },
-  { id:'whisper-base-q5', category:'v2t', name:'Transkripsi Sedang — Whisper base', techName:'Whisper base q5_1 (GGML)',
+  { id:'whisper-base-q5', tier:'Seimbang', category:'v2t', name:'Transkripsi Sedang — Whisper base', techName:'Whisper base q5_1 (GGML)',
     badge:'Transkripsi · Seimbang', engineReady:false,
     files:[{ role:'model', file:'ggml-base-q5_1.bin', size:59707625,
       url:HF+'ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin' }],
     minRamGb:2, license:'MIT',
-    engine:'Mesin transkripsi whisper.cpp belum terpasang di Windows v1.8.4, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Video to Text dari frame via vision Local/Cloud; audio belum ditranskripsi.',
-    engineEn:'The whisper.cpp transcription engine is not bundled on Windows v1.8.4 yet, so this model cannot be selected/used. What works now: Video to Text from frames via Local/Cloud vision; audio is not transcribed.',
+    engine:'Mesin transkripsi whisper.cpp belum terpasang di Windows v1.8.5, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Video to Text dari frame via vision Local/Cloud; audio belum ditranskripsi.',
+    engineEn:'The whisper.cpp transcription engine is not bundled on Windows v1.8.5 yet, so this model cannot be selected/used. What works now: Video to Text from frames via Local/Cloud vision; audio is not transcribed.',
     note:'Keseimbangan ukuran/akurasi untuk transkripsi.', noteEn:'Size/accuracy balance for transcription.' },
-  { id:'whisper-small-q5', category:'v2t', name:'Transkripsi Akurat — Whisper small', techName:'Whisper small q5_1 (GGML)',
+  { id:'whisper-small-q5', tier:'Seimbang', category:'v2t', name:'Transkripsi Akurat — Whisper small', techName:'Whisper small q5_1 (GGML)',
     badge:'Transkripsi · Akurat', engineReady:false,
     files:[{ role:'model', file:'ggml-small-q5_1.bin', size:190085487,
       url:HF+'ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin' }],
     minRamGb:4, license:'MIT',
-    engine:'Mesin transkripsi whisper.cpp belum terpasang di Windows v1.8.4, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Video to Text dari frame via vision Local/Cloud; audio belum ditranskripsi.',
-    engineEn:'The whisper.cpp transcription engine is not bundled on Windows v1.8.4 yet, so this model cannot be selected/used. What works now: Video to Text from frames via Local/Cloud vision; audio is not transcribed.',
+    engine:'Mesin transkripsi whisper.cpp belum terpasang di Windows v1.8.5, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Video to Text dari frame via vision Local/Cloud; audio belum ditranskripsi.',
+    engineEn:'The whisper.cpp transcription engine is not bundled on Windows v1.8.5 yet, so this model cannot be selected/used. What works now: Video to Text from frames via Local/Cloud vision; audio is not transcribed.',
     note:'Indonesia jauh lebih akurat, lebih lambat di CPU.', noteEn:'Much better Indonesian, slower on CPU.' },
 
   // ---------- Text to Image / Image to Image (stable-diffusion.cpp GGUF) ----------
-  { id:'sd-turbo-q8', category:'t2i', also:['i2i'], name:'Gambar Cepat — SD-Turbo', techName:'SD-Turbo GGUF q8_0 (stable-diffusion.cpp)',
+  { id:'sd-turbo-q8', tier:'Seimbang', category:'t2i', also:['i2i'], name:'Gambar Cepat — SD-Turbo', techName:'SD-Turbo GGUF q8_0 (stable-diffusion.cpp)',
     badge:'Gambar offline · 1 langkah', engineReady:false,
     files:[{ role:'model', file:'sd_turbo-f16-q8_0.gguf', size:2023745376,
       url:HF+'Green-Sky/SD-Turbo-GGUF/resolve/main/sd_turbo-f16-q8_0.gguf' }],
     minRamGb:8, license:'Stability AI Community License',
-    engine:'Mesin gambar stable-diffusion.cpp belum terpasang di Windows v1.8.4, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Text to Image / Image to Image lewat Cloud. Di CPU gambar 512px bisa menit-an dan PC panas.',
-    engineEn:'The stable-diffusion.cpp image engine is not bundled on Windows v1.8.4 yet, so this model cannot be selected/used. What works now: Cloud Text to Image / Image to Image. CPU 512px can take minutes and heat the PC.',
+    engine:'Mesin gambar stable-diffusion.cpp belum terpasang di Windows v1.8.5, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Text to Image / Image to Image lewat Cloud. Di CPU gambar 512px bisa menit-an dan PC panas.',
+    engineEn:'The stable-diffusion.cpp image engine is not bundled on Windows v1.8.5 yet, so this model cannot be selected/used. What works now: Cloud Text to Image / Image to Image. CPU 512px can take minutes and heat the PC.',
     note:'Bisa text-to-image dan image-to-image 1 langkah. Kualitas di bawah SDXL.',
     noteEn:'1-step text-to-image and image-to-image. Below SDXL quality.' },
-  { id:'sdxl-turbo-q8', category:'t2i', also:['i2i'], name:'Gambar Detail — SDXL-Turbo', techName:'SDXL-Turbo GGUF q8_0 (stable-diffusion.cpp)',
+  { id:'sdxl-turbo-q8', tier:'Berat', category:'t2i', also:['i2i'], name:'Gambar Detail — SDXL-Turbo', techName:'SDXL-Turbo GGUF q8_0 (stable-diffusion.cpp)',
     badge:'Gambar offline · Berat', engineReady:false,
     files:[{ role:'model', file:'sd_xl_turbo_1.0.q8_0.gguf', size:4098988672,
       url:HF+'OlegSkutte/sdxl-turbo-GGUF/resolve/main/sd_xl_turbo_1.0.q8_0.gguf' }],
     minRamGb:12, license:'Stability AI Non-Commercial Community License (sai-nc-community)',
-    engine:'Mesin gambar stable-diffusion.cpp belum terpasang di Windows v1.8.4, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Text to Image / Image to Image lewat Cloud. Sangat berat di CPU, PC bisa panas lama.',
-    engineEn:'The stable-diffusion.cpp image engine is not bundled on Windows v1.8.4 yet, so this model cannot be selected/used. What works now: Cloud Text to Image / Image to Image. Very heavy on CPU.',
+    engine:'Mesin gambar stable-diffusion.cpp belum terpasang di Windows v1.8.5, jadi model ini belum bisa dipilih/dipakai. Yang jalan sekarang: Text to Image / Image to Image lewat Cloud. Sangat berat di CPU, PC bisa panas lama.',
+    engineEn:'The stable-diffusion.cpp image engine is not bundled on Windows v1.8.5 yet, so this model cannot be selected/used. What works now: Cloud Text to Image / Image to Image. Very heavy on CPU.',
     note:'Kualitas gambar offline terbaik di katalog ini, 1–4 langkah.', noteEn:'Best offline image quality here, 1–4 steps.' },
 
   // ---------- Text to Video (eksperimental, jujur berat) ----------
-  { id:'wan2.1-t2v-1.3b-q4', category:'t2v', name:'Video Pendek — Wan2.1', techName:'Wan2.1 T2V 1.3B GGUF Q4_K_M (baru model difusi)',
+  { id:'wan2.1-t2v-1.3b-q4', tier:'Ringan', category:'t2v', name:'Video Pendek — Wan2.1', techName:'Wan2.1 T2V 1.3B GGUF Q4_K_M (baru model difusi)',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[{ role:'model', file:'Wan2.1-T2V-1.3B-Q4_K_M.gguf', size:982716640,
       url:HF+'samuelchristlie/Wan2.1-T2V-1.3B-GGUF/resolve/main/Wan2.1-T2V-1.3B-Q4_K_M.gguf' }],
@@ -175,7 +192,7 @@ const PACKAGES = [
     noteEn:'Offline CPU text-to-video realistically takes hours per short clip — only download to experiment.' },
 
   // ---------- Semua dalam Satu (omni multimodal: chat + baca gambar/video) ----------
-  { id:'qwen2.5-omni-7b', category:'omni', also:['i2t','v2t'], name:'Semua dalam Satu 7B — Qwen2.5-Omni', techName:'Qwen2.5-Omni 7B Q4_K_M + mmproj Q8_0',
+  { id:'qwen2.5-omni-7b', tier:'Berat', category:'omni', also:['i2t','v2t'], name:'Semua dalam Satu 7B — Qwen2.5-Omni', techName:'Qwen2.5-Omni 7B Q4_K_M + mmproj Q8_0',
     badge:'Semua dalam Satu · Rekomendasi', engineReady:true, legacyIds:['qwen2.5-omni-7b-mmproj'],
     mmproj:'mmproj-Qwen2.5-Omni-7B-Q8_0.gguf',
     files:[
@@ -189,7 +206,7 @@ const PACKAGES = [
     engineEn:'Runs offline via llama-server --mmproj for Chat, Image to Text, and Video to Text (frames) once the package is complete. The omni speech-output (talker) part is not in GGUF/llama.cpp — Text to Speech uses a Windows voice. This model cannot generate images/video; that still needs a separate specialized model.',
     note:'Satu model untuk chat + baca gambar + baca video (frame). Satu paket 2 file sekali Download. Berat di CPU.',
     noteEn:'One model for chat + image reading + video frames. One 2-file package, single Download. Heavy on CPU.' },
-  { id:'minicpm-o-2.6', category:'omni', also:['i2t','v2t'], name:'Semua dalam Satu 7.6B — MiniCPM-o', techName:'MiniCPM-o 2.6 7.6B Q4_K_M + mmproj f16',
+  { id:'minicpm-o-2.6', tier:'Berat', category:'omni', also:['i2t','v2t'], name:'Semua dalam Satu 7.6B — MiniCPM-o', techName:'MiniCPM-o 2.6 7.6B Q4_K_M + mmproj f16',
     badge:'Semua dalam Satu · Alternatif', engineReady:true, legacyIds:['minicpm-o-2.6-mmproj'],
     mmproj:'minicpm-o-mmproj-model-f16.gguf',
     files:[
@@ -204,7 +221,7 @@ const PACKAGES = [
     note:'Alternatif omni: chat + baca gambar + baca video (frame). Satu paket 2 file sekali Download.',
     noteEn:'Omni alternative: chat + image reading + video frames. One 2-file package, single Download.' },
   // ---------- Tambahan menuju 10 model per kategori (URL+ukuran HEAD) ----------
-  { id:'piper-en-amy', category:'tts', name:'English — Amy', techName:'Piper en_US amy medium',
+  { id:'piper-en-amy', tier:'Ringan', category:'tts', name:'English — Amy', techName:'Piper en_US amy medium',
     badge:'Ringan', engineReady:false,
     files:[
       { role:'model', file:'en_US-amy-medium.onnx', size:63221984,
@@ -212,11 +229,11 @@ const PACKAGES = [
       { role:'config', file:'en_US-amy-medium.onnx.json', size:6289,
         url:HF+'rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx.json' },
     ],
-    minRamGb:2, license:'MIT (repo rhasspy/piper-voices)',
+    minRamGb:2, license:'MIT (repo rhasspy/piper-voices; lisensi dataset tiap suara bisa beda)',
     engine:ENG.tts, engineEn:ENG.ttsEn,
     note:'Suara English, satu paket 2 file (model + config) sekali Download.',
     noteEn:'One 2-file package (model + config) in a single Download.' },
-  { id:'piper-en-ryan', category:'tts', name:'English — Ryan', techName:'Piper en_US ryan medium',
+  { id:'piper-en-ryan', tier:'Ringan', category:'tts', name:'English — Ryan', techName:'Piper en_US ryan medium',
     badge:'Ringan', engineReady:false,
     files:[
       { role:'model', file:'en_US-ryan-medium.onnx', size:63221984,
@@ -224,11 +241,11 @@ const PACKAGES = [
       { role:'config', file:'en_US-ryan-medium.onnx.json', size:6382,
         url:HF+'rhasspy/piper-voices/resolve/main/en/en_US/ryan/medium/en_US-ryan-medium.onnx.json' },
     ],
-    minRamGb:2, license:'MIT (repo rhasspy/piper-voices)',
+    minRamGb:2, license:'MIT (repo rhasspy/piper-voices; lisensi dataset tiap suara bisa beda)',
     engine:ENG.tts, engineEn:ENG.ttsEn,
     note:'Suara English, satu paket 2 file (model + config) sekali Download.',
     noteEn:'One 2-file package (model + config) in a single Download.' },
-  { id:'piper-en-gb-alan', category:'tts', name:'English (UK) — Alan', techName:'Piper en_GB alan medium',
+  { id:'piper-en-gb-alan', tier:'Ringan', category:'tts', name:'English (UK) — Alan', techName:'Piper en_GB alan medium',
     badge:'Ringan', engineReady:false,
     files:[
       { role:'model', file:'en_GB-alan-medium.onnx', size:63221984,
@@ -236,11 +253,11 @@ const PACKAGES = [
       { role:'config', file:'en_GB-alan-medium.onnx.json', size:6251,
         url:HF+'rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium/en_GB-alan-medium.onnx.json' },
     ],
-    minRamGb:2, license:'MIT (repo rhasspy/piper-voices)',
+    minRamGb:2, license:'MIT (repo rhasspy/piper-voices; lisensi dataset tiap suara bisa beda)',
     engine:ENG.tts, engineEn:ENG.ttsEn,
     note:'Suara English (UK), satu paket 2 file (model + config) sekali Download.',
     noteEn:'One 2-file package (model + config) in a single Download.' },
-  { id:'piper-de-thorsten', category:'tts', name:'Deutsch — Thorsten', techName:'Piper de_DE thorsten medium',
+  { id:'piper-de-thorsten', tier:'Ringan', category:'tts', name:'Deutsch — Thorsten', techName:'Piper de_DE thorsten medium',
     badge:'Ringan', engineReady:false,
     files:[
       { role:'model', file:'de_DE-thorsten-medium.onnx', size:63221984,
@@ -248,11 +265,11 @@ const PACKAGES = [
       { role:'config', file:'de_DE-thorsten-medium.onnx.json', size:6455,
         url:HF+'rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json' },
     ],
-    minRamGb:2, license:'MIT (repo rhasspy/piper-voices)',
+    minRamGb:2, license:'MIT (repo rhasspy/piper-voices; lisensi dataset tiap suara bisa beda)',
     engine:ENG.tts, engineEn:ENG.ttsEn,
     note:'Suara Deutsch, satu paket 2 file (model + config) sekali Download.',
     noteEn:'One 2-file package (model + config) in a single Download.' },
-  { id:'piper-es-davefx', category:'tts', name:'Español — Dave', techName:'Piper es_ES davefx medium',
+  { id:'piper-es-davefx', tier:'Ringan', category:'tts', name:'Español — Dave', techName:'Piper es_ES davefx medium',
     badge:'Ringan', engineReady:false,
     files:[
       { role:'model', file:'es_ES-davefx-medium.onnx', size:63221984,
@@ -260,11 +277,11 @@ const PACKAGES = [
       { role:'config', file:'es_ES-davefx-medium.onnx.json', size:6175,
         url:HF+'rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json' },
     ],
-    minRamGb:2, license:'MIT (repo rhasspy/piper-voices)',
+    minRamGb:2, license:'MIT (repo rhasspy/piper-voices; lisensi dataset tiap suara bisa beda)',
     engine:ENG.tts, engineEn:ENG.ttsEn,
     note:'Suara Español, satu paket 2 file (model + config) sekali Download.',
     noteEn:'One 2-file package (model + config) in a single Download.' },
-  { id:'piper-fr-siwis', category:'tts', name:'Français — Siwis', techName:'Piper fr_FR siwis medium',
+  { id:'piper-fr-siwis', tier:'Ringan', category:'tts', name:'Français — Siwis', techName:'Piper fr_FR siwis medium',
     badge:'Ringan', engineReady:false,
     files:[
       { role:'model', file:'fr_FR-siwis-medium.onnx', size:63221984,
@@ -272,11 +289,11 @@ const PACKAGES = [
       { role:'config', file:'fr_FR-siwis-medium.onnx.json', size:6369,
         url:HF+'rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json' },
     ],
-    minRamGb:2, license:'MIT (repo rhasspy/piper-voices)',
+    minRamGb:2, license:'MIT (repo rhasspy/piper-voices; lisensi dataset tiap suara bisa beda)',
     engine:ENG.tts, engineEn:ENG.ttsEn,
     note:'Suara Français, satu paket 2 file (model + config) sekali Download.',
     noteEn:'One 2-file package (model + config) in a single Download.' },
-  { id:'piper-pt-faber', category:'tts', name:'Português — Faber', techName:'Piper pt_BR faber medium',
+  { id:'piper-pt-faber', tier:'Ringan', category:'tts', name:'Português — Faber', techName:'Piper pt_BR faber medium',
     badge:'Ringan', engineReady:false,
     files:[
       { role:'model', file:'pt_BR-faber-medium.onnx', size:63221984,
@@ -284,11 +301,11 @@ const PACKAGES = [
       { role:'config', file:'pt_BR-faber-medium.onnx.json', size:6257,
         url:HF+'rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json' },
     ],
-    minRamGb:2, license:'MIT (repo rhasspy/piper-voices)',
+    minRamGb:2, license:'MIT (repo rhasspy/piper-voices; lisensi dataset tiap suara bisa beda)',
     engine:ENG.tts, engineEn:ENG.ttsEn,
     note:'Suara Português, satu paket 2 file (model + config) sekali Download.',
     noteEn:'One 2-file package (model + config) in a single Download.' },
-  { id:'smolvlm-256m', category:'i2t', also:["v2t"], name:'Baca Gambar Mungil — SmolVLM 256M', techName:'SmolVLM-256M-Instruct Q8_0 + mmproj Q8_0',
+  { id:'smolvlm-256m', tier:'Ringan', category:'i2t', also:["v2t"], name:'Baca Gambar Mungil — SmolVLM 256M', techName:'SmolVLM-256M-Instruct Q8_0 + mmproj Q8_0',
     badge:'Vision offline · Paling ringan', engineReady:true,
     mmproj:'mmproj-SmolVLM-256M-Instruct-Q8_0.gguf',
     files:[
@@ -301,7 +318,7 @@ const PACKAGES = [
     engine:ENG.vision, engineEn:ENG.visionEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'smolvlm-500m', category:'i2t', also:["v2t"], name:'Baca Gambar Ringan — SmolVLM 500M', techName:'SmolVLM-500M-Instruct Q8_0 + mmproj Q8_0',
+  { id:'smolvlm-500m', tier:'Ringan', category:'i2t', name:'Baca Gambar Ringan — SmolVLM 500M', techName:'SmolVLM-500M-Instruct Q8_0 + mmproj Q8_0',
     badge:'Vision offline · Ringan', engineReady:true,
     mmproj:'mmproj-SmolVLM-500M-Instruct-Q8_0.gguf',
     files:[
@@ -314,7 +331,7 @@ const PACKAGES = [
     engine:ENG.vision, engineEn:ENG.visionEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'smolvlm2-2.2b', category:'i2t', also:["v2t"], name:'Baca Gambar 2.2B — SmolVLM2', techName:'SmolVLM2-2.2B-Instruct Q4_K_M + mmproj Q8_0',
+  { id:'smolvlm2-2.2b', tier:'Seimbang', category:'i2t', also:["v2t"], name:'Baca Gambar 2.2B — SmolVLM2', techName:'SmolVLM2-2.2B-Instruct Q4_K_M + mmproj Q8_0',
     badge:'Vision offline', engineReady:true,
     mmproj:'mmproj-SmolVLM2-2.2B-Instruct-Q8_0.gguf',
     files:[
@@ -327,7 +344,7 @@ const PACKAGES = [
     engine:ENG.vision, engineEn:ENG.visionEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'qwen2-vl-2b', category:'i2t', also:["v2t"], name:'Baca Gambar 2B — Qwen2-VL', techName:'Qwen2-VL-2B-Instruct Q4_K_M + mmproj Q8_0',
+  { id:'qwen2-vl-2b', tier:'Seimbang', category:'i2t', name:'Baca Gambar 2B — Qwen2-VL', techName:'Qwen2-VL-2B-Instruct Q4_K_M + mmproj Q8_0',
     badge:'Vision offline', engineReady:true,
     mmproj:'mmproj-Qwen2-VL-2B-Instruct-Q8_0.gguf',
     files:[
@@ -340,7 +357,7 @@ const PACKAGES = [
     engine:ENG.vision, engineEn:ENG.visionEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'moondream2', category:'i2t', also:["v2t"], name:'Baca Gambar — Moondream2', techName:'Moondream2 text f16 + mmproj f16',
+  { id:'moondream2', tier:'Eksperimental', category:'i2t', name:'Baca Gambar — Moondream2', techName:'Moondream2 text f16 + mmproj f16',
     badge:'Vision offline · Inggris', engineReady:true,
     mmproj:'moondream2-mmproj-f16.gguf',
     files:[
@@ -353,7 +370,7 @@ const PACKAGES = [
     engine:ENG.vision, engineEn:ENG.visionEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'qwen3-vl-2b', category:'omni', name:'Semua dalam Satu 2B — Qwen3-VL', techName:'Qwen3-VL-2B-Instruct Q4_K_M + mmproj f16',
+  { id:'qwen3-vl-2b', tier:'Ringan', category:'omni', name:'Semua dalam Satu 2B — Qwen3-VL', techName:'Qwen3-VL-2B-Instruct Q4_K_M + mmproj f16',
     badge:'Semua dalam Satu · Ringan', engineReady:true,
     mmproj:'mmproj-Qwen3VL-2B-Instruct-F16.gguf',
     files:[
@@ -366,7 +383,7 @@ const PACKAGES = [
     engine:ENG.omni, engineEn:ENG.omniEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'qwen3-vl-4b', category:'omni', name:'Semua dalam Satu 4B — Qwen3-VL', techName:'Qwen3-VL-4B-Instruct Q4_K_M + mmproj f16',
+  { id:'qwen3-vl-4b', tier:'Seimbang', category:'omni', name:'Semua dalam Satu 4B — Qwen3-VL', techName:'Qwen3-VL-4B-Instruct Q4_K_M + mmproj f16',
     badge:'Semua dalam Satu', engineReady:true,
     mmproj:'mmproj-Qwen3VL-4B-Instruct-F16.gguf',
     files:[
@@ -379,7 +396,7 @@ const PACKAGES = [
     engine:ENG.omni, engineEn:ENG.omniEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'qwen3-vl-8b', category:'omni', name:'Semua dalam Satu 8B — Qwen3-VL', techName:'Qwen3-VL-8B-Instruct Q4_K_M + mmproj f16',
+  { id:'qwen3-vl-8b', tier:'Berat', category:'omni', name:'Semua dalam Satu 8B — Qwen3-VL', techName:'Qwen3-VL-8B-Instruct Q4_K_M + mmproj f16',
     badge:'Semua dalam Satu · Berat', engineReady:true,
     mmproj:'mmproj-Qwen3VL-8B-Instruct-F16.gguf',
     files:[
@@ -392,7 +409,7 @@ const PACKAGES = [
     engine:ENG.omni, engineEn:ENG.omniEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'gemma3-12b-vision', category:'omni', name:'Semua dalam Satu 12B — Gemma 3', techName:'Gemma 3 12B IT Q4_K_M + mmproj f16',
+  { id:'gemma3-12b-vision', tier:'Eksperimental', category:'omni', name:'Semua dalam Satu 12B — Gemma 3', techName:'Gemma 3 12B IT Q4_K_M + mmproj f16',
     badge:'Semua dalam Satu · Berat', engineReady:true,
     mmproj:'gemma3-12b-mmproj-model-f16.gguf',
     files:[
@@ -405,7 +422,7 @@ const PACKAGES = [
     engine:ENG.omni, engineEn:ENG.omniEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'pixtral-12b', category:'omni', name:'Semua dalam Satu 12B — Pixtral', techName:'Pixtral-12B Q4_K_M + mmproj Q8_0',
+  { id:'pixtral-12b', tier:'Eksperimental', category:'omni', name:'Semua dalam Satu 12B — Pixtral', techName:'Pixtral-12B Q4_K_M + mmproj Q8_0',
     badge:'Semua dalam Satu · Berat', engineReady:true,
     mmproj:'mmproj-pixtral-12b-Q8_0.gguf',
     files:[
@@ -418,7 +435,7 @@ const PACKAGES = [
     engine:ENG.omni, engineEn:ENG.omniEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'internvl3-8b', category:'omni', name:'Semua dalam Satu 8B — InternVL3', techName:'InternVL3-8B-Instruct Q4_K_M + mmproj Q8_0',
+  { id:'internvl3-8b', tier:'Seimbang', category:'omni', name:'Semua dalam Satu 8B — InternVL3', techName:'InternVL3-8B-Instruct Q4_K_M + mmproj Q8_0',
     badge:'Semua dalam Satu · Berat', engineReady:true,
     mmproj:'mmproj-InternVL3-8B-Instruct-Q8_0.gguf',
     files:[
@@ -431,7 +448,7 @@ const PACKAGES = [
     engine:ENG.omni, engineEn:ENG.omniEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'internvl3-2b', category:'omni', name:'Semua dalam Satu 2B — InternVL3', techName:'InternVL3-2B-Instruct Q4_K_M + mmproj Q8_0',
+  { id:'internvl3-2b', tier:'Ringan', category:'omni', name:'Semua dalam Satu 2B — InternVL3', techName:'InternVL3-2B-Instruct Q4_K_M + mmproj Q8_0',
     badge:'Semua dalam Satu · Ringan', engineReady:true,
     mmproj:'mmproj-InternVL3-2B-Instruct-Q8_0.gguf',
     files:[
@@ -444,7 +461,7 @@ const PACKAGES = [
     engine:ENG.omni, engineEn:ENG.omniEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'minicpm-v-2.6', category:'omni', name:'Semua dalam Satu 8B — MiniCPM-V', techName:'MiniCPM-V 2.6 Q4_K_M + mmproj f16',
+  { id:'minicpm-v-2.6', tier:'Berat', category:'omni', name:'Semua dalam Satu 8B — MiniCPM-V', techName:'MiniCPM-V 2.6 Q4_K_M + mmproj f16',
     badge:'Semua dalam Satu', engineReady:true,
     mmproj:'minicpm-v-mmproj-model-f16.gguf',
     files:[
@@ -457,7 +474,7 @@ const PACKAGES = [
     engine:ENG.omni, engineEn:ENG.omniEn,
     note:'Satu paket 2 file (model + mmproj) sekali Download. Chat + baca gambar/video (frame) offline setelah lengkap.',
     noteEn:'One 2-file package (model + mmproj), single Download. Offline chat + image/video-frame reading once complete.' },
-  { id:'whisper-medium-q5', category:'v2t', name:'Transkripsi Akurat — Whisper medium', techName:'Whisper medium q5_0 (GGML)',
+  { id:'whisper-medium-q5', tier:'Berat', category:'v2t', name:'Transkripsi Akurat — Whisper medium', techName:'Whisper medium q5_0 (GGML)',
     badge:'Transkripsi · Akurat', engineReady:false,
     files:[
       { role:'model', file:'ggml-medium-q5_0.bin', size:539212467,
@@ -467,7 +484,7 @@ const PACKAGES = [
     engine:ENG.whisper, engineEn:ENG.whisperEn,
     note:'Multibahasa termasuk Indonesia; makin besar makin akurat dan lambat di CPU.',
     noteEn:'Multilingual; larger is more accurate and slower on CPU.' },
-  { id:'whisper-large-v3-turbo-q5', category:'v2t', name:'Transkripsi Cepat Akurat — Whisper large-v3-turbo', techName:'Whisper large-v3-turbo q5_0 (GGML)',
+  { id:'whisper-large-v3-turbo-q5', tier:'Berat', category:'v2t', name:'Transkripsi Cepat Akurat — Whisper large-v3-turbo', techName:'Whisper large-v3-turbo q5_0 (GGML)',
     badge:'Transkripsi · Cepat akurat', engineReady:false,
     files:[
       { role:'model', file:'ggml-large-v3-turbo-q5_0.bin', size:574041195,
@@ -477,7 +494,7 @@ const PACKAGES = [
     engine:ENG.whisper, engineEn:ENG.whisperEn,
     note:'Multibahasa termasuk Indonesia; makin besar makin akurat dan lambat di CPU.',
     noteEn:'Multilingual; larger is more accurate and slower on CPU.' },
-  { id:'whisper-large-v3-q5', category:'v2t', name:'Transkripsi Terbaik — Whisper large-v3', techName:'Whisper large-v3 q5_0 (GGML)',
+  { id:'whisper-large-v3-q5', tier:'Eksperimental', category:'v2t', name:'Transkripsi Terbaik — Whisper large-v3', techName:'Whisper large-v3 q5_0 (GGML)',
     badge:'Transkripsi · Terbaik', engineReady:false,
     files:[
       { role:'model', file:'ggml-large-v3-q5_0.bin', size:1081140203,
@@ -487,7 +504,7 @@ const PACKAGES = [
     engine:ENG.whisper, engineEn:ENG.whisperEn,
     note:'Multibahasa termasuk Indonesia; makin besar makin akurat dan lambat di CPU.',
     noteEn:'Multilingual; larger is more accurate and slower on CPU.' },
-  { id:'sd15-q8', category:'t2i', also:["i2i"], name:'Gambar Klasik — SD 1.5', techName:'Stable Diffusion v1.5 GGUF Q8_0',
+  { id:'sd15-q8', tier:'Ringan', category:'t2i', also:["i2i"], name:'Gambar Klasik — SD 1.5', techName:'Stable Diffusion v1.5 GGUF Q8_0',
     badge:'Gambar offline · Klasik', engineReady:false,
     files:[
       { role:'model', file:'stable-diffusion-v1-5-pruned-emaonly-Q8_0.gguf', size:1763578176,
@@ -497,7 +514,7 @@ const PACKAGES = [
     engine:ENG.image, engineEn:ENG.imageEn,
     note:'Generate/edit gambar offline bila mesinnya terpasang nanti; sekarang lewat Cloud.',
     noteEn:'Offline image generation/editing once its engine is bundled; Cloud for now.' },
-  { id:'dreamshaper8-lcm', category:'t2i', also:["i2i"], name:'Gambar Fantasi — DreamShaper 8 LCM', techName:'DreamShaper 8 LCM GGUF iq4_nl (sd.cpp)',
+  { id:'dreamshaper8-lcm', tier:'Ringan', category:'t2i', also:["i2i"], name:'Gambar Fantasi — DreamShaper 8 LCM', techName:'DreamShaper 8 LCM GGUF iq4_nl (sd.cpp)',
     badge:'Gambar offline · LCM cepat', engineReady:false,
     files:[
       { role:'model', file:'dreamshaper_8LCM-iq4_nl.gguf', size:1570742432,
@@ -507,7 +524,7 @@ const PACKAGES = [
     engine:ENG.image, engineEn:ENG.imageEn,
     note:'Generate/edit gambar offline bila mesinnya terpasang nanti; sekarang lewat Cloud.',
     noteEn:'Offline image generation/editing once its engine is bundled; Cloud for now.' },
-  { id:'lcm-ssd-1b', category:'t2i', also:["i2i"], name:'Gambar Ringan Cepat — LCM-SSD-1B', techName:'LCM-SSD-1B GGUF q4_k',
+  { id:'lcm-ssd-1b', tier:'Seimbang', category:'t2i', also:["i2i"], name:'Gambar Ringan Cepat — LCM-SSD-1B', techName:'LCM-SSD-1B GGUF q4_k',
     badge:'Gambar offline · Ringan', engineReady:false,
     files:[
       { role:'model', file:'lcm-ssd-1b.q4_k.gguf', size:2233561184,
@@ -517,7 +534,7 @@ const PACKAGES = [
     engine:ENG.image, engineEn:ENG.imageEn,
     note:'Generate/edit gambar offline bila mesinnya terpasang nanti; sekarang lewat Cloud.',
     noteEn:'Offline image generation/editing once its engine is bundled; Cloud for now.' },
-  { id:'sdxl-lightning-q8', category:'t2i', also:["i2i"], name:'Gambar Kilat — SDXL-Lightning', techName:'SDXL-Lightning 4-step GGUF q8_0',
+  { id:'sdxl-lightning-q8', tier:'Berat', category:'t2i', also:["i2i"], name:'Gambar Kilat — SDXL-Lightning', techName:'SDXL-Lightning 4-step GGUF q8_0',
     badge:'Gambar offline · 4 langkah', engineReady:false,
     files:[
       { role:'model', file:'sdxl_lightning_4step.q8_0.gguf', size:4098988672,
@@ -527,7 +544,7 @@ const PACKAGES = [
     engine:ENG.image, engineEn:ENG.imageEn,
     note:'Generate/edit gambar offline bila mesinnya terpasang nanti; sekarang lewat Cloud.',
     noteEn:'Offline image generation/editing once its engine is bundled; Cloud for now.' },
-  { id:'cyberrealistic-pony', category:'t2i', also:["i2i"], name:'Gambar Realistis — CyberRealistic Pony', techName:'CyberRealisticPony v12.7 GGUF vae-f16 q4_0',
+  { id:'cyberrealistic-pony', tier:'Uncensored', category:'t2i', also:["i2i"], name:'Gambar Realistis — CyberRealistic Pony', techName:'CyberRealisticPony v12.7 GGUF vae-f16 q4_0',
     badge:'Gambar offline · Realistis', engineReady:false,
     files:[
       { role:'model', file:'CyberRealisticPony_V12.7-vae_f16-q4_0.gguf', size:2598159744,
@@ -537,7 +554,7 @@ const PACKAGES = [
     engine:ENG.image, engineEn:ENG.imageEn,
     note:'Generate/edit gambar offline bila mesinnya terpasang nanti; sekarang lewat Cloud.',
     noteEn:'Offline image generation/editing once its engine is bundled; Cloud for now.' },
-  { id:'flux1-schnell-q4', category:'t2i', also:["i2i"], name:'Gambar Pro Cepat — FLUX.1-schnell', techName:'FLUX.1-schnell GGUF q4_k + VAE + CLIP-L + T5XXL q4_k',
+  { id:'flux1-schnell-q4', tier:'Eksperimental', category:'t2i', also:["i2i"], name:'Gambar Pro Cepat — FLUX.1-schnell', techName:'FLUX.1-schnell GGUF q4_k + VAE + CLIP-L + T5XXL q4_k',
     badge:'Gambar offline · Pro · 4 file', engineReady:false,
     files:[
       { role:'model', file:'flux1-schnell-q4_k.gguf', size:6884606880,
@@ -553,7 +570,7 @@ const PACKAGES = [
     engine:ENG.image, engineEn:ENG.imageEn,
     note:'Paket lengkap 4 file (model + VAE + CLIP-L + T5XXL) sekali Download. Sangat berat di CPU.',
     noteEn:'Offline image generation/editing once its engine is bundled; Cloud for now.' },
-  { id:'flux1-kontext-q4', category:'i2i', also:["t2i"], name:'Edit Gambar Pro — FLUX.1-Kontext', techName:'FLUX.1-Kontext-dev GGUF Q4_K_M + VAE + CLIP-L + T5XXL q4_k',
+  { id:'flux1-kontext-q4', tier:'Eksperimental', category:'i2i', also:["t2i"], name:'Edit Gambar Pro — FLUX.1-Kontext', techName:'FLUX.1-Kontext-dev GGUF Q4_K_M + VAE + CLIP-L + T5XXL q4_k',
     badge:'Edit gambar offline · Pro · 4 file', engineReady:false,
     files:[
       { role:'model', file:'flux1-kontext-dev-Q4_K_M.gguf', size:6931817760,
@@ -569,7 +586,7 @@ const PACKAGES = [
     engine:ENG.image, engineEn:ENG.imageEn,
     note:'Edit gambar dari prompt; paket 4 file (model + VAE + CLIP-L + T5XXL) sekali Download. Sangat berat di CPU.',
     noteEn:'Offline image generation/editing once its engine is bundled; Cloud for now.' },
-  { id:'z-image-turbo-q4', category:'t2i', also:["i2i"], name:'Gambar Teks Rapi — Z-Image-Turbo', techName:'Z-Image-Turbo GGUF q4_k (baru model difusi)',
+  { id:'z-image-turbo-q4', tier:'Eksperimental', category:'t2i', also:["i2i"], name:'Gambar Teks Rapi — Z-Image-Turbo', techName:'Z-Image-Turbo GGUF q4_k (baru model difusi)',
     badge:'Gambar offline · Baru difusi', engineReady:false,
     files:[
       { role:'model', file:'z-image-turbo.q4_k.gguf', size:6068763232,
@@ -579,7 +596,7 @@ const PACKAGES = [
     engine:ENG.image, engineEn:ENG.imageEn,
     note:'Baru model difusinya; VAE/text encoder pendamping belum termasuk paket ini.',
     noteEn:'Offline image generation/editing once its engine is bundled; Cloud for now.' },
-  { id:'wan2.1-t2v-1.3b-q8', category:'t2v', name:'Video Pendek Jernih — Wan2.1 Q8', techName:'Wan2.1 T2V 1.3B GGUF Q8_0 (baru model difusi)',
+  { id:'wan2.1-t2v-1.3b-q8', tier:'Seimbang', category:'t2v', name:'Video Pendek Jernih — Wan2.1 Q8', techName:'Wan2.1 T2V 1.3B GGUF Q8_0 (baru model difusi)',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[
       { role:'model', file:'Wan2.1-T2V-1.3B-Q8_0.gguf', size:1535768800,
@@ -589,7 +606,7 @@ const PACKAGES = [
     engine:ENG.video, engineEn:ENG.videoEn,
     note:'Eksperimental: offline di CPU realistisnya jam-an per klip pendek — jangan download kecuali siap eksperimen.',
     noteEn:'Experimental: offline CPU realistically takes hours per short clip — only download to experiment.' },
-  { id:'wan2.1-vace-1.3b', category:'t2v', name:'Video Edit Ringan — Wan2.1 VACE 1.3B', techName:'Wan2.1 VACE 1.3B GGUF Q4_K_M (baru model difusi)',
+  { id:'wan2.1-vace-1.3b', tier:'Seimbang', category:'t2v', name:'Video Edit Ringan — Wan2.1 VACE 1.3B', techName:'Wan2.1 VACE 1.3B GGUF Q4_K_M (baru model difusi)',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[
       { role:'model', file:'Wan2.1-VACE-1.3B-Q4_K_M.gguf', size:1469522624,
@@ -599,7 +616,7 @@ const PACKAGES = [
     engine:ENG.video, engineEn:ENG.videoEn,
     note:'Eksperimental: offline di CPU realistisnya jam-an per klip pendek — jangan download kecuali siap eksperimen.',
     noteEn:'Experimental: offline CPU realistically takes hours per short clip — only download to experiment.' },
-  { id:'ltx-video-2b', category:'t2v', name:'Video Cepat — LTX-Video 2B', techName:'LTX-Video 2B 0.9.6 distilled GGUF Q4_K_M (baru model difusi)',
+  { id:'ltx-video-2b', tier:'Ringan', category:'t2v', name:'Video Cepat — LTX-Video 2B', techName:'LTX-Video 2B 0.9.6 distilled GGUF Q4_K_M (baru model difusi)',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[
       { role:'model', file:'ltxv-2b-0.9.6-distilled-04-25-Q4_K_M.gguf', size:1330049536,
@@ -609,7 +626,7 @@ const PACKAGES = [
     engine:ENG.video, engineEn:ENG.videoEn,
     note:'Eksperimental: offline di CPU realistisnya jam-an per klip pendek — jangan download kecuali siap eksperimen.',
     noteEn:'Experimental: offline CPU realistically takes hours per short clip — only download to experiment.' },
-  { id:'wan2.2-ti2v-5b', category:'t2v', name:'Video 5B — Wan2.2 TI2V', techName:'Wan2.2 TI2V 5B GGUF Q4_K_M + VAE',
+  { id:'wan2.2-ti2v-5b', tier:'Berat', category:'t2v', name:'Video 5B — Wan2.2 TI2V', techName:'Wan2.2 TI2V 5B GGUF Q4_K_M + VAE',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[
       { role:'model', file:'Wan2.2-TI2V-5B-Q4_K_M.gguf', size:3433116000,
@@ -621,7 +638,7 @@ const PACKAGES = [
     engine:ENG.video, engineEn:ENG.videoEn,
     note:'Eksperimental: offline di CPU realistisnya jam-an per klip pendek — jangan download kecuali siap eksperimen.',
     noteEn:'Experimental: offline CPU realistically takes hours per short clip — only download to experiment.' },
-  { id:'wan2.1-t2v-14b', category:'t2v', name:'Video Besar — Wan2.1 14B', techName:'Wan2.1 T2V 14B GGUF Q4_K_S (baru model difusi)',
+  { id:'wan2.1-t2v-14b', tier:'Eksperimental', category:'t2v', name:'Video Besar — Wan2.1 14B', techName:'Wan2.1 T2V 14B GGUF Q4_K_S (baru model difusi)',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[
       { role:'model', file:'wan2.1-t2v-14b-Q4_K_S.gguf', size:9221003904,
@@ -631,7 +648,7 @@ const PACKAGES = [
     engine:ENG.video, engineEn:ENG.videoEn,
     note:'Eksperimental: offline di CPU realistisnya jam-an per klip pendek — jangan download kecuali siap eksperimen.',
     noteEn:'Experimental: offline CPU realistically takes hours per short clip — only download to experiment.' },
-  { id:'wan2.1-i2v-14b-480', category:'t2v', name:'Video dari Gambar — Wan2.1 I2V 14B', techName:'Wan2.1 I2V 14B 480P GGUF Q4_K_S (baru model difusi)',
+  { id:'wan2.1-i2v-14b-480', tier:'Eksperimental', category:'t2v', name:'Video dari Gambar — Wan2.1 I2V 14B', techName:'Wan2.1 I2V 14B 480P GGUF Q4_K_S (baru model difusi)',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[
       { role:'model', file:'wan2.1-i2v-14b-480p-Q4_K_S.gguf', size:10437606784,
@@ -641,7 +658,7 @@ const PACKAGES = [
     engine:ENG.video, engineEn:ENG.videoEn,
     note:'Eksperimental: offline di CPU realistisnya jam-an per klip pendek — jangan download kecuali siap eksperimen.',
     noteEn:'Experimental: offline CPU realistically takes hours per short clip — only download to experiment.' },
-  { id:'hunyuan-video', category:'t2v', name:'Video Sinematik — HunyuanVideo', techName:'HunyuanVideo T2V 720P GGUF Q4_K_M (baru model difusi)',
+  { id:'hunyuan-video', tier:'Berat', category:'t2v', name:'Video Sinematik — HunyuanVideo', techName:'HunyuanVideo T2V 720P GGUF Q4_K_M (baru model difusi)',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[
       { role:'model', file:'hunyuan-video-t2v-720p-Q4_K_M.gguf', size:7883680512,
@@ -651,7 +668,7 @@ const PACKAGES = [
     engine:ENG.video, engineEn:ENG.videoEn,
     note:'Eksperimental: offline di CPU realistisnya jam-an per klip pendek — jangan download kecuali siap eksperimen.',
     noteEn:'Experimental: offline CPU realistically takes hours per short clip — only download to experiment.' },
-  { id:'wan2.2-t2v-a14b', category:'t2v', name:'Video Pro — Wan2.2 T2V A14B', techName:'Wan2.2 T2V A14B GGUF Q3_K_M high+low noise + VAE',
+  { id:'wan2.2-t2v-a14b', tier:'Eksperimental', category:'t2v', name:'Video Pro — Wan2.2 T2V A14B', techName:'Wan2.2 T2V A14B GGUF Q3_K_M high+low noise + VAE',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[
       { role:'model', file:'Wan2.2-T2V-A14B-HighNoise-Q3_K_M.gguf', size:7174468096,
@@ -665,7 +682,7 @@ const PACKAGES = [
     engine:ENG.video, engineEn:ENG.videoEn,
     note:'Eksperimental: offline di CPU realistisnya jam-an per klip pendek — jangan download kecuali siap eksperimen.',
     noteEn:'Experimental: offline CPU realistically takes hours per short clip — only download to experiment.' },
-  { id:'wan2.2-i2v-a14b', category:'t2v', name:'Video Pro dari Gambar — Wan2.2 I2V A14B', techName:'Wan2.2 I2V A14B GGUF Q3_K_M high+low noise + VAE',
+  { id:'wan2.2-i2v-a14b', tier:'Eksperimental', category:'t2v', name:'Video Pro dari Gambar — Wan2.2 I2V A14B', techName:'Wan2.2 I2V A14B GGUF Q3_K_M high+low noise + VAE',
     badge:'Eksperimental · Sangat berat', engineReady:false,
     files:[
       { role:'model', file:'Wan2.2-I2V-A14B-HighNoise-Q3_K_M.gguf', size:7176106496,

@@ -362,7 +362,7 @@ async function ensureLlama(modelFile, category) {
   const entry = MP.findPackage(ALL_CATALOG, modelFile);
   if (entry && MP.primaryFile(entry) === modelFile) {
     if (!MP.engineReady(entry))
-      throw new Error('Mesin Local untuk ' + entry.name + ' belum terpasang di Windows v1.8.4, jadi model ini belum bisa dipakai. '
+      throw new Error('Mesin Local untuk ' + entry.name + ' belum terpasang di Windows v1.8.5, jadi model ini belum bisa dipakai. '
         + (entry.category === 'tts' ? 'Pakai Suara Windows (Local) atau Text to Speech Cloud.'
           : entry.category === 'v2t' ? 'Pakai Video to Text dari frame via vision Local/Cloud.'
           : 'Pilih Cloud di pemilih model.'));
@@ -794,7 +794,7 @@ async function openAiImages({ base, key, model, prompt, imageDataUrl, ratio, pro
 }
 async function mediaImage({ prompt, imageDataUrl, model, ratio, provider, base: baseOverride, apiKey, source, localModel, category }) {
   if (source === 'local') throw new Error('Mesin Local ' + (category === 'i2i' ? 'Image to Image' : 'Text to Image')
-    + ' (stable-diffusion.cpp) belum terpasang di v1.8.4' + (localModel ? ' untuk model ' + localModel : '')
+    + ' (stable-diffusion.cpp) belum terpasang di v1.8.5' + (localModel ? ' untuk model ' + localModel : '')
     + '. Pilih Cloud di pemilih model, atau tunggu mesin Local-nya.');
   const prov = IMAGE_PROVIDERS.find(p => p.id === (provider || settings.strings.media_image_provider)) || IMAGE_PROVIDERS[0];
   model = (model || settings.strings['media_img_model_' + prov.id] || (prov.id === 'openrouter' ? settings.strings.media_image_model : '') || prov.model || '').trim();
@@ -907,7 +907,7 @@ async function mediaImage({ prompt, imageDataUrl, model, ratio, provider, base: 
 }
 async function mediaVideo({ prompt, imageDataUrl, provider, model: modelOverride, endpoint: epOverride,
   base: baseOverride, duration, ratio, extra, falKey, apiKey, source, localModel }) {
-  if (source === 'local') throw new Error('Mesin Local Text to Video (Wan) belum terpasang di v1.8.4'
+  if (source === 'local') throw new Error('Mesin Local Text to Video (Wan) belum terpasang di v1.8.5'
     + (localModel ? ' untuk model ' + localModel : '')
     + '. Pilih Cloud (Gemini/fal.ai/Hugging Face/Replicate/Pollinations/Custom) di pemilih model, atau tunggu mesin Local-nya.');
   const prov = VIDEO_PROVIDERS.find(x => x.id === (provider || settings.strings.media_video_provider)) || VIDEO_PROVIDERS[0];
@@ -1346,7 +1346,7 @@ function ttsToFile(req) {
   if (!clean) return Promise.reject(new Error('Teks kosong.'));
   if (source === 'cloud') return ttsCloudToFile({ ...req, text: clean });
   if (source === 'local' && localModel) return Promise.reject(new Error(
-    'Mesin Local Text to Speech (Piper/Kokoro ONNX) belum terpasang di Windows v1.8.4 untuk model ' + localModel
+    'Mesin Local Text to Speech (Piper/Kokoro ONNX) belum terpasang di Windows v1.8.5 untuk model ' + localModel
     + ', jadi belum bisa dipakai. Pilih Suara Windows (Local) atau Cloud di pemilih model.'));
   if (process.platform !== 'win32') return Promise.reject(new Error('File audio TTS memakai suara Windows (SAPI).'));
   fs.mkdirSync(mediaDir(), { recursive: true });
