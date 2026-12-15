@@ -14,6 +14,14 @@ package com.budi.aichat;
 public final class KeyboardLayoutLogic {
     private KeyboardLayoutLogic() {}
 
+    /** Titik sentuh di dalam batas view (koordinat layar)? */
+    public static boolean isInside(float x, float y, int left, int top,
+                                   int width, int height) {
+        return width > 0 && height > 0
+                && x >= left && x <= left + width
+                && y >= top && y <= top + height;
+    }
+
     /** Padding bawah root: keyboard menutupi navigation bar, ambil terbesar. */
     public static int bottomPadding(int imeBottom, int navigationBottom) {
         return Math.max(Math.max(0, imeBottom), Math.max(0, navigationBottom));
