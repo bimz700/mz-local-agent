@@ -9,17 +9,11 @@ const https = require('https');
 const http = require('http');
 const { spawn, execFile } = require('child_process');
 const CATALOG = require('./catalog');
+const EXTRA_CATALOG = require('./catalog-categories'); // model offline per kategori v1.8.0
+const ALL_CATALOG = [...CATALOG, ...EXTRA_CATALOG];
+const { LEGACY_PRESETS, PROVIDER_PRESETS, sanitizeProviders, activeProvider, syncLegacy, migrateProviders } = require('./providers');
 
-const PRESETS = [
-  { name: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', key: true },
-  { name: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', key: true },
-  { name: 'Groq', base: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', key: true },
-  { name: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', key: true },
-  { name: 'Together AI', base: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', key: true },
-  { name: 'Ollama (LAN PC)', base: 'http://192.168.1.10:11434/v1', model: 'llama3.2', key: false },
-  { name: 'LM Studio (LAN PC)', base: 'http://192.168.1.10:1234/v1', model: '', key: false },
-  { name: 'Custom', base: '', model: '', key: false },
-];
+const PRESETS = LEGACY_PRESETS;
 // Provider generate/edit gambar. Model dapat diedit user; key per provider di safeStorage.
 const IMAGE_PROVIDERS = [
   { id: 'openrouter', name: 'OpenRouter', model: 'google/gemini-2.5-flash-image', base: 'https://openrouter.ai/api/v1', secret: 'apikey_0', edit: true, note: 'Chat-completions image modality.' },
@@ -34,9 +28,13 @@ const IMAGE_PROVIDERS = [
 const SET_STR = ['system','temperature','local_model','agent_mode','agent_tasks','media_image_model','media_fal_endpoint','conv_active_id','ui_language',
   ...Array.from({length:8},(_,i)=>'base_'+i), ...Array.from({length:8},(_,i)=>'model_'+i)];
 const SET_INT = ['mode','preset','local_answer_length'];
-const LOCAL_STR = ['max_tokens','media_ratio','media_video_duration','media_video_ratio','media_fal_extra','media_image_provider','media_img_base_custom',
+const CAT_KEYS = ['chat','tts','t2v','t2i','i2i','i2t','v2t'];
+const LOCAL_STR = ['active_provider','max_tokens','media_ratio','media_video_duration','media_video_ratio','media_fal_extra','media_image_provider','media_img_base_custom','tts_voice','tts_rate','tts_cloud_model','tts_cloud_voice',
+  // Pilihan Cloud/Local per kategori (cat_source_*, cat_cloud_*, cat_local_*).
+  ...CAT_KEYS.flatMap(c => ['cat_source_'+c, 'cat_cloud_'+c, 'cat_local_'+c]),
   ...IMAGE_PROVIDERS.map(p=>'media_img_model_'+p.id)]; // khusus desktop, tidak ikut backup Android
 const SET_BOOL = ['dl_wifi_only','agent_battery_override','media_cost_confirm'];
+const LOCAL_BOOL = ['sidebar_collapsed']; // khusus desktop, tidak ikut backup Android
 
 let win = null;
 const dataDir = () => app.getPath('userData');
@@ -65,12 +63,13 @@ function writeJson(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); c
 
 function loadSettings() {
   const s = readJson(setFile(), null);
-  const d = { strings: { temperature: '0.7', max_tokens: '0', ui_language: 'auto', media_image_model: 'google/gemini-2.5-flash-image', media_fal_endpoint: 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video', media_ratio: '1:1', media_image_provider: 'openrouter', media_img_base_custom: '', media_video_duration: '5', media_video_ratio: '16:9', media_fal_extra: '' },
-              ints: { mode: 0, preset: 0, local_answer_length: 1 }, bools: { media_cost_confirm: true } };
+  const d = { strings: { temperature: '0.7', max_tokens: '0', ui_language: 'auto', media_image_model: 'google/gemini-2.5-flash-image', media_fal_endpoint: 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video', media_ratio: '1:1', media_image_provider: 'openrouter', media_img_base_custom: '', media_video_duration: '5', media_video_ratio: '16:9', media_fal_extra: '', tts_voice: '', tts_rate: '1', tts_cloud_model: 'tts-1', tts_cloud_voice: 'alloy' },
+              ints: { mode: 0, preset: 0, local_answer_length: 1 }, bools: { media_cost_confirm: true, sidebar_collapsed: false }, providers: [] };
   if (!s || typeof s !== 'object') return d;
   for (const k of [...SET_STR, ...LOCAL_STR]) if (typeof s.strings?.[k] === 'string') d.strings[k] = s.strings[k];
   for (const k of SET_INT) if (Number.isFinite(s.ints?.[k])) d.ints[k] = s.ints[k];
-  for (const k of SET_BOOL) if (typeof s.bools?.[k] === 'boolean') d.bools[k] = s.bools[k];
+  for (const k of [...SET_BOOL, ...LOCAL_BOOL]) if (typeof s.bools?.[k] === 'boolean') d.bools[k] = s.bools[k];
+  d.providers = sanitizeProviders(s.providers);
   return d;
 }
 let settings = null;
@@ -89,6 +88,12 @@ function setSecret(k, v) {
   writeJson(secretFile(), all);
   try { fs.chmodSync(secretFile(), 0o600); } catch {}
 }
+// Migrasi provider lama (preset + base_N/model_N + apikey_N) jadi daftar
+// entri provider; key lama tetap di secret yang sama, tidak hilang.
+function ensureProviders() {
+  migrateProviders(settings, k => !!getSecret(k));
+  writeJson(setFile(), settings);
+}
 function loadConvs() {
   const c = readJson(convFile(), null);
   if (!c || !Array.isArray(c.conversations)) return { version: 1, active_id: '', conversations: [] };
@@ -97,7 +102,10 @@ function loadConvs() {
     created: Number(cv.created) || Date.now(), updated: Number(cv.updated) || Date.now(),
     messages: (Array.isArray(cv.messages) ? cv.messages : [])
       .filter(m => m && typeof m === 'object')
-      .map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: String(m.content ?? ''), ts: Number(m.ts) || Date.now() })),
+      .map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: String(m.content ?? ''), ts: Number(m.ts) || Date.now(),
+        // File hasil kategori (gambar/video/audio) tetap nempel di percakapan setelah restart.
+        ...(typeof m.mediaFile === 'string' && m.mediaFile && !/[\\/]/.test(m.mediaFile)
+          ? { mediaFile: m.mediaFile, mediaKind: ['image','video','audio'].includes(m.mediaKind) ? m.mediaKind : 'image' } : {}) })),
   }));
   c.active_id = c.conversations.some(cv => cv.id === c.active_id) ? c.active_id : (c.conversations[0]?.id || '');
   return { version: 1, active_id: c.active_id, conversations: c.conversations };
@@ -112,17 +120,24 @@ function downloadedModels() {
   fs.mkdirSync(modelsDir(), { recursive: true });
   const files = fs.readdirSync(modelsDir()).filter(f => f.toLowerCase().endsWith('.gguf') && isGguf(path.join(modelsDir(), f)));
   const out = [];
-  for (const m of CATALOG) if (files.includes(m.file)) out.push({ file: m.file, name: m.name, size: fs.statSync(path.join(modelsDir(), m.file)).size, catalogId: m.id });
-  for (const f of files) if (!CATALOG.some(m => m.file === f)) out.push({ file: f, name: f, size: fs.statSync(path.join(modelsDir(), f)).size, catalogId: null });
+  for (const m of CATALOG) if (files.includes(m.file)) out.push({ file: m.file, name: m.name, size: fs.statSync(path.join(modelsDir(), m.file)).size, catalogId: m.id, category: 'chat' });
+  for (const m of EXTRA_CATALOG) {
+    const fp = path.join(modelsDir(), m.file);
+    if (!fs.existsSync(fp)) continue;
+    if (m.file.endsWith('.gguf') && !isGguf(fp)) continue;
+    const size = fs.statSync(fp).size;
+    if (size > 0) out.push({ file: m.file, name: m.name, size, catalogId: m.id, category: m.category, mmprojOnly: !!m.mmprojOnly, mmproj: m.mmproj || '' });
+  }
+  for (const f of files) if (!ALL_CATALOG.some(m => m.file === f)) out.push({ file: f, name: f, size: fs.statSync(path.join(modelsDir(), f)).size, catalogId: null, category: 'chat' });
   return out;
 }
 function partialDownloads() {
   const out = {};
   try {
     for (const f of fs.readdirSync(modelsDir())) {
-      if (!f.endsWith('.gguf.part.meta.json')) continue;
+      if (!f.endsWith('.part.meta.json')) continue;
       const file = f.replace(/\.part\.meta\.json$/, '');
-      const m = CATALOG.find(x => x.file === file); if (!m) continue;
+      const m = ALL_CATALOG.find(x => x.file === file); if (!m) continue;
       const meta = readJson(path.join(modelsDir(), f), null);
       if (!meta || !Array.isArray(meta.segs)) continue;
       const done = meta.segs.reduce((a, sg) => a + (sg.done || 0), 0);
@@ -223,18 +238,25 @@ function llamaBin() {
   return null;
 }
 async function ensureLlama(modelFile) {
-  if (llamaProc && llamaModel === modelFile) return llamaPort;
+  // Vision offline: model GGUF + mmproj pasangan -> llama-server --mmproj.
+  const vision = EXTRA_CATALOG.find(m => m.file === modelFile && m.mmproj);
+  const mmprojPath = vision ? path.join(modelsDir(), vision.mmproj) : '';
+  const mmproj = mmprojPath && fs.existsSync(mmprojPath) ? mmprojPath : '';
+  const key = modelFile + (mmproj ? '|' + vision.mmproj : '');
+  if (llamaProc && llamaModel === key) return llamaPort;
   stopLlama();
   const found = llamaBin();
   if (!found) throw new Error('Binary llama-server tidak ditemukan di paket aplikasi.');
   llamaPort = 18787 + Math.floor(Math.random() * 500);
   const threads = Math.max(2, os.cpus().length - 1);
   const env = { ...process.env };
-  llamaProc = spawn(found.bin, ['-m', path.join(modelsDir(), modelFile), '--host', '127.0.0.1', '--port', String(llamaPort),
-    '-c', '4096', '-t', String(threads), '--jinja'],
+  const args = ['-m', path.join(modelsDir(), modelFile), '--host', '127.0.0.1', '--port', String(llamaPort),
+    '-c', '4096', '-t', String(threads), '--jinja'];
+  if (mmproj) args.push('--mmproj', mmproj);
+  llamaProc = spawn(found.bin, args,
     { cwd: found.dir, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
   try { writeJson(llamaPidFile(), { pid: llamaProc.pid, port: llamaPort, model: modelFile, started: Date.now() }); } catch {}
-  llamaModel = modelFile;
+  llamaModel = key;
   let log = '';
   llamaProc.stderr.on('data', d => { log = (log + d).slice(-4000); });
   llamaProc.on('exit', () => { llamaProc = null; llamaModel = null; try { fs.unlinkSync(llamaPidFile()); } catch {} });
@@ -267,6 +289,12 @@ function httpGet(url, headers, redirects = 5) {
 async function startDownload(model) {
   if (downloads.has(model.id)) return;
   fs.mkdirSync(modelsDir(), { recursive: true });
+  // Gerbang storage: ruang bebas harus cukup untuk file (+5% cadangan).
+  try { const st = fs.statfsSync(modelsDir()); const free = st.bavail * st.bsize;
+    if (free > 0 && free < model.size * 1.05) {
+      send('download-error', { id: model.id, error: 'Ruang disk tidak cukup: butuh ' + Math.ceil(model.size / 1048576) + ' MB, bebas ' + Math.floor(free / 1048576) + ' MB.' });
+      return;
+    } } catch {}
   const part = path.join(modelsDir(), model.file + '.part');
   const metaF = part + '.meta.json';
   let meta = readJson(metaF, null);
@@ -315,7 +343,10 @@ async function startDownload(model) {
   downloads.delete(model.id);
   if (st.cancelled) return;
   if (done >= model.size && !st.paused) {
-    if (!isGguf(part)) { send('download-error', { id: model.id, error: 'File hasil download bukan GGUF valid.' }); return; }
+    if (model.file.endsWith('.gguf') && !isGguf(part)) { send('download-error', { id: model.id, error: 'File hasil download bukan GGUF valid.' }); return; }
+    if (model.file.endsWith('.json')) { try { JSON.parse(fs.readFileSync(part, 'utf8')); }
+      catch { send('download-error', { id: model.id, error: 'File JSON hasil download rusak.' }); return; } }
+    if (fs.statSync(part).size !== model.size) { send('download-error', { id: model.id, error: 'Ukuran file hasil download tidak sama dengan katalog.' }); return; }
     fs.renameSync(part, path.join(modelsDir(), model.file));
     try { fs.unlinkSync(metaF); } catch {}
     send('download-done', { id: model.id });
@@ -324,9 +355,15 @@ async function startDownload(model) {
 }
 
 // ---------- backup kompatibel Android ----------
+// Backup kompatibel Android: hanya GGUF chat/vision, tanpa mmproj & file kategori lain.
+function backupModelFiles() {
+  if (!fs.existsSync(modelsDir())) return [];
+  const mmprojFiles = new Set(EXTRA_CATALOG.filter(m => m.mmprojOnly).map(m => m.file));
+  return fs.readdirSync(modelsDir()).filter(f => f.endsWith('.gguf') && !mmprojFiles.has(f));
+}
 function backupSummary() {
   const convs = loadConvs();
-  const models = fs.existsSync(modelsDir()) ? fs.readdirSync(modelsDir()).filter(f => f.endsWith('.gguf')) : [];
+  const models = backupModelFiles();
   const media = fs.existsSync(mediaDir()) ? fs.readdirSync(mediaDir()) : [];
   const sizeOf = (dir, arr) => arr.reduce((a, f) => a + fs.statSync(path.join(dir, f)).size, 0);
   return { conversations: convs.conversations.length, models: models.length, modelsSize: sizeOf(modelsDir(), models),
@@ -338,7 +375,7 @@ async function exportBackup() {
   const AdmZip = require('adm-zip');
   const zip = new AdmZip();
   const convs = loadConvs();
-  const models = fs.existsSync(modelsDir()) ? fs.readdirSync(modelsDir()).filter(f => f.endsWith('.gguf')) : [];
+  const models = backupModelFiles();
   const media = fs.existsSync(mediaDir()) ? fs.readdirSync(mediaDir()) : [];
   const manifest = { format: 'mz-local-agent-backup', version: 1, created_at: Date.now(),
     conversations: convs.conversations.length, models: models.length, media: media.length, contains_api_keys: false };
@@ -348,6 +385,9 @@ async function exportBackup() {
   for (const k of SET_STR) if (settings.strings[k] !== undefined) s.strings[k] = settings.strings[k];
   for (const k of SET_INT) if (settings.ints[k] !== undefined) s.ints[k] = settings.ints[k];
   for (const k of SET_BOOL) if (settings.bools[k] !== undefined) s.bools[k] = settings.bools[k];
+  // Daftar provider (nama/base/model) ikut backup; API key TIDAK (safeStorage saja).
+  s.providers = sanitizeProviders(settings.providers);
+  s.active_provider = settings.strings.active_provider || '';
   zip.addFile('settings.json', Buffer.from(JSON.stringify(s)));
   for (const f of models) { zip.addLocalFile(path.join(modelsDir(), f), 'models'); }
   for (const f of media) { zip.addLocalFile(path.join(mediaDir(), f), 'media'); }
@@ -388,7 +428,11 @@ async function importBackup() {
       for (const k of SET_STR) if (typeof s.strings?.[k] === 'string') settings.strings[k] = s.strings[k];
       for (const k of SET_INT) if (Number.isFinite(s.ints?.[k])) settings.ints[k] = s.ints[k];
       for (const k of SET_BOOL) if (typeof s.bools?.[k] === 'boolean') settings.bools[k] = s.bools[k];
-      writeJson(setFile(), settings);
+      if (Array.isArray(s.providers) && s.providers.length) {
+        settings.providers = sanitizeProviders(s.providers);
+        if (typeof s.active_provider === 'string') settings.strings.active_provider = s.active_provider;
+      }
+      ensureProviders();
     }
     if (convs) saveConvs(convs);
     for (const sub of ['models', 'media']) {
@@ -468,12 +512,15 @@ async function openAiImages({ base, key, model, prompt, imageDataUrl, ratio, pro
   if (d.url) return saveImageUrl(d.url);
   throw new Error(providerName + ' tidak mengembalikan gambar.');
 }
-async function mediaImage({ prompt, imageDataUrl, model, ratio, provider, base: baseOverride, apiKey }) {
+async function mediaImage({ prompt, imageDataUrl, model, ratio, provider, base: baseOverride, apiKey, source, localModel, category }) {
+  if (source === 'local') throw new Error('Mesin Local ' + (category === 'i2i' ? 'Image to Image' : 'Text to Image')
+    + ' (stable-diffusion.cpp) belum terpasang di v1.8.0' + (localModel ? ' untuk model ' + localModel : '')
+    + '. Pilih Cloud di pemilih model, atau tunggu mesin Local-nya.');
   const prov = IMAGE_PROVIDERS.find(p => p.id === (provider || settings.strings.media_image_provider)) || IMAGE_PROVIDERS[0];
   model = (model || settings.strings['media_img_model_' + prov.id] || (prov.id === 'openrouter' ? settings.strings.media_image_model : '') || prov.model || '').trim();
   if (!model) throw new Error('Model gambar ' + prov.name + ' belum diisi.');
   const key = apiKey || getSecret(prov.secret);
-  if (!key) throw new Error('API key ' + prov.name + ' belum diisi. Isi di panel Media / Pengaturan Provider.');
+  if (!key) throw new Error('API key ' + prov.name + ' belum diisi. Isi di menu Provider.');
   if (imageDataUrl && !prov.edit) throw new Error(prov.name + ' di aplikasi ini hanya untuk generate gambar baru. ' + prov.note);
   const [w, h] = ratioSize(ratio);
   if (prov.id === 'openrouter') {
@@ -544,9 +591,12 @@ async function mediaImage({ prompt, imageDataUrl, model, ratio, provider, base: 
   }
   throw new Error('Provider gambar tidak dikenal: ' + prov.id);
 }
-async function mediaVideo({ prompt, imageDataUrl, endpoint: epOverride, duration, ratio, extra, falKey }) {
+async function mediaVideo({ prompt, imageDataUrl, endpoint: epOverride, duration, ratio, extra, falKey, source, localModel }) {
+  if (source === 'local') throw new Error('Mesin Local Text to Video (Wan) belum terpasang di v1.8.0'
+    + (localModel ? ' untuk model ' + localModel : '')
+    + '. Pilih Cloud (fal.ai) di pemilih model, atau tunggu mesin Local-nya.');
   const key = falKey || getSecret('fal_apikey');
-  if (!key) throw new Error('API key fal.ai belum diisi di Pengaturan.');
+  if (!key) throw new Error('API key fal.ai belum diisi di menu Provider.');
   const endpoint = (epOverride || settings.strings.media_fal_endpoint || '').replace(/^\/+|\/+$/g, '');
   const payload = { prompt }; if (imageDataUrl) payload.image_url = imageDataUrl;
   if (duration) payload.duration = /^\d+$/.test(String(duration).trim()) ? parseInt(duration, 10) : String(duration).trim();
@@ -564,27 +614,39 @@ async function mediaVideo({ prompt, imageDataUrl, endpoint: epOverride, duration
 }
 
 function listMedia() {
-  try { return fs.readdirSync(mediaDir()).filter(f => /\.(png|jpe?g|webp|gif|mp4|webm|mov)$/i.test(f))
+  try { return fs.readdirSync(mediaDir()).filter(f => /\.(png|jpe?g|webp|gif|mp4|webm|mov|wav|mp3|m4a|ogg)$/i.test(f))
     .map(f => { const fp = path.join(mediaDir(), f); const st = fs.statSync(fp);
-      return { file: f, path: fp, size: st.size, mtime: st.mtimeMs, kind: /\.(mp4|webm|mov)$/i.test(f) ? 'video' : 'image' }; })
+      return { file: f, path: fp, size: st.size, mtime: st.mtimeMs,
+        kind: /\.(mp4|webm|mov)$/i.test(f) ? 'video' : /\.(wav|mp3|m4a|ogg)$/i.test(f) ? 'audio' : 'image' }; })
     .sort((a, b) => b.mtime - a.mtime); } catch { return []; }
 }
 // ---------- IPC ----------
 function statePayload() {
-  return { settings, presets: PRESETS, imageProviders: IMAGE_PROVIDERS, catalog: CATALOG, downloaded: downloadedModels(),
+  return { settings, presets: PRESETS, providerPresets: PROVIDER_PRESETS, imageProviders: IMAGE_PROVIDERS, catalog: CATALOG, extraCatalog: EXTRA_CATALOG, downloaded: downloadedModels(),
     convs: loadConvs(), locale: app.getLocale(), version: app.getVersion(),
-    hasKeys: Object.fromEntries([...Array(8).keys()].map(i => ['apikey_' + i, !!getSecret('apikey_' + i)]).concat([['fal_apikey', !!getSecret('fal_apikey')]], IMAGE_PROVIDERS.map(p=>[p.secret, !!getSecret(p.secret)]))),
+    hasKeys: Object.fromEntries([...Array(8).keys()].map(i => ['apikey_' + i, !!getSecret('apikey_' + i)])
+      .concat([['fal_apikey', !!getSecret('fal_apikey')]], IMAGE_PROVIDERS.map(p => [p.secret, !!getSecret(p.secret)]),
+        (settings.providers || []).map(p => [p.secret, !!getSecret(p.secret)]))),
     backup: backupSummary(), partials: partialDownloads(), storage: modelsStorage(), media: listMedia(), totalRamGb: Math.round(os.totalmem() / 1073741824) };
 }
 ipcMain.handle('get-state', () => statePayload());
-ipcMain.handle('save-settings', (_e, s) => { settings = s; writeJson(setFile(), settings); return true; });
+ipcMain.handle('save-settings', (_e, s) => {
+  if (s && typeof s === 'object') {
+    s.providers = sanitizeProviders(s.providers);
+    settings = s; syncLegacy(settings); writeJson(setFile(), settings);
+  }
+  return true;
+});
 ipcMain.handle('set-secret', (_e, k, v) => { setSecret(k, v); return true; });
 ipcMain.handle('save-convs', (_e, c) => { saveConvs(c); return true; });
 ipcMain.handle('open-external', (_e, url) => shell.openExternal(url));
-async function fetchProviderModels(presetIdx, baseOverride, keyOverride) {
-  const base = normalizeBase(baseOverride || settings.strings['base_' + presetIdx] || PRESETS[presetIdx].base);
+async function fetchProviderModels(req, baseOverride, keyOverride) {
+  const prov = (settings.providers || []).find(p => p.id === req?.providerId)
+    || (Number.isFinite(req?.presetIdx) ? null : activeProvider(settings));
+  const presetIdx = Number.isFinite(req?.presetIdx) ? req.presetIdx : 0;
+  const base = normalizeBase(baseOverride || prov?.base || settings.strings['base_' + presetIdx] || PRESETS[presetIdx].base);
   if (!base) throw new Error('Base URL masih kosong.');
-  const key = keyOverride || getSecret('apikey_' + presetIdx);
+  const key = keyOverride || getSecret(prov ? prov.secret : 'apikey_' + presetIdx);
   const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 20000);
   try {
     const res = await fetch(base + '/models', { headers: key ? { Authorization: 'Bearer ' + key } : {}, signal: ctrl.signal });
@@ -598,11 +660,11 @@ async function fetchProviderModels(presetIdx, baseOverride, keyOverride) {
 }
 ipcMain.handle('list-provider-models', async (_e, req) => {
   const r = typeof req === 'number' ? { presetIdx: req } : (req || {});
-  return (await fetchProviderModels(r.presetIdx, r.base, r.apiKey)).models;
+  return (await fetchProviderModels(r, r.base, r.apiKey)).models;
 });
 ipcMain.handle('test-provider', async (_e, req) => {
   const t0 = Date.now();
-  const r = await fetchProviderModels(req.presetIdx, req.base, req.apiKey);
+  const r = await fetchProviderModels(req || {}, req?.base, req?.apiKey);
   return { ok: true, base: r.base, count: r.models.length, sample: r.models.slice(0, 5), ms: Date.now() - t0 };
 });
 ipcMain.handle('open-models-folder', async () => { fs.mkdirSync(modelsDir(), { recursive: true }); await shell.openPath(modelsDir()); return modelsDir(); });
@@ -624,30 +686,35 @@ ipcMain.handle('import-gguf', async () => {
   return { ok: true, imported, downloaded: downloadedModels(), storage: modelsStorage() };
 });
 ipcMain.handle('chat-send', async (_e, req) => {
-  const { convId, mode, presetIdx, messages, imageDataUrl } = req;
+  const { convId, mode, presetIdx, providerId, localModel, messages, imageDataUrl, imageDataUrls } = req;
   const temp = Math.min(2, Math.max(0, parseFloat(settings.strings.temperature) || 0.7));
   const msgs = [];
   if (settings.strings.system) msgs.push({ role: 'system', content: settings.strings.system });
   for (const m of messages.slice(-30)) msgs.push({ role: m.role, content: m.content });
-  if (imageDataUrl && msgs.length) {
+  const frames = (Array.isArray(imageDataUrls) ? imageDataUrls : []).filter(u => typeof u === 'string' && u.startsWith('data:image/')).slice(0, 8);
+  if ((imageDataUrl || frames.length) && msgs.length) {
     const last = msgs[msgs.length - 1];
-    last.content = [{ type: 'text', text: last.content }, { type: 'image_url', image_url: { url: imageDataUrl } }];
+    last.content = [{ type: 'text', text: last.content },
+      ...(imageDataUrl ? [{ type: 'image_url', image_url: { url: imageDataUrl } }] : []),
+      ...frames.map(url => ({ type: 'image_url', image_url: { url } }))];
   }
   let full = '';
   const onToken = t => { full += t; send('chat-token', { convId, token: t }); };
   try {
     if (mode === 'local') {
-      const file = settings.strings.local_model;
-      if (!file) throw new Error('Belum ada model local dipilih. Download dulu di Model Local.');
+      const file = path.basename(String(localModel || settings.strings.local_model || ''));
+      if (!file || !fs.existsSync(path.join(modelsDir(), file)))
+        throw new Error('Belum ada model Local terdownload untuk kategori ini. Download dulu di Kelola Model.');
       const port = await ensureLlama(file);
       const maxTokens = [256, 512, 1024][settings.ints.local_answer_length] || 512;
       await streamChat({ base: `http://127.0.0.1:${port}/v1`, key: '', model: file, messages: msgs, temperature: temp, maxTokens }, onToken);
     } else {
-      const base = normalizeBase(settings.strings['base_' + presetIdx] || PRESETS[presetIdx].base);
-      const model = settings.strings['model_' + presetIdx] || PRESETS[presetIdx].model;
-      if (!base || !model) throw new Error('Base URL / model provider belum diisi di Pengaturan.');
+      const prov = (settings.providers || []).find(p => p.id === providerId) || activeProvider(settings);
+      const base = normalizeBase(prov ? prov.base : (settings.strings['base_' + presetIdx] || PRESETS[presetIdx]?.base));
+      const model = prov ? prov.model : (settings.strings['model_' + presetIdx] || PRESETS[presetIdx]?.model);
+      if (!base || !model) throw new Error('Base URL / model provider belum diisi di menu Provider.');
       const mt = parseInt(settings.strings.max_tokens, 10) || 0;
-      await streamChat({ base, key: getSecret('apikey_' + presetIdx), model, messages: msgs, temperature: temp, maxTokens: mt > 0 ? mt : undefined }, onToken);
+      await streamChat({ base, key: getSecret(prov ? prov.secret : 'apikey_' + presetIdx), model, messages: msgs, temperature: temp, maxTokens: mt > 0 ? mt : undefined }, onToken);
     }
     send('chat-done', { convId, text: full });
     notifyDone('Mz Local Agent', full.slice(0, 120) || 'Balasan selesai.', convId);
@@ -659,25 +726,89 @@ ipcMain.handle('chat-send', async (_e, req) => {
   }
 });
 ipcMain.handle('chat-stop', () => { if (chatAbort) chatAbort.abort(); return true; });
-ipcMain.handle('download-start', (_e, id) => { const m = CATALOG.find(x => x.id === id); if (m) startDownload(m); return true; });
+ipcMain.handle('download-start', (_e, id) => { const m = ALL_CATALOG.find(x => x.id === id); if (m) startDownload(m); return true; });
 ipcMain.handle('download-pause', (_e, id) => { const st = downloads.get(id);
   if (st) { st.paused = true; st.reqs.forEach(r => r.destroy());
     const done = st.meta.segs.reduce((a, sg) => a + sg.done, 0);
     send('download-progress', { id, done, size: st.model.size, speed: 0, eta: null, paused: true }); }
   return true; });
 ipcMain.handle('download-cancel', (_e, id) => {
-  const st = downloads.get(id); const m = CATALOG.find(x => x.id === id);
+  const st = downloads.get(id); const m = ALL_CATALOG.find(x => x.id === id);
   if (st) { st.cancelled = true; st.reqs.forEach(r => r.destroy()); }
   if (m) { for (const suf of ['.part', '.part.meta.json']) try { fs.unlinkSync(path.join(modelsDir(), m.file + suf)); } catch {} }
   return true;
 });
 ipcMain.handle('model-delete', (_e, file) => {
-  if (llamaModel === file) stopLlama();
+  if (llamaModel === file || (llamaModel || '').startsWith(file + '|') || (llamaModel || '').endsWith('|' + file)) stopLlama();
   try { fs.unlinkSync(path.join(modelsDir(), path.basename(file))); } catch {}
   return downloadedModels();
 });
 ipcMain.handle('backup-export', () => exportBackup());
 ipcMain.handle('backup-import', async () => { const r = await importBackup(); return { ...r, state: statePayload() }; });
+// Text to Speech jadi FILE audio: sintesis SAPI Windows (offline, suara yang
+// terpasang) direkam ke WAV di folder media -> nempel di chat, Galeri, backup.
+// Teks/suara/rate lewat env, bukan interpolasi perintah (anti-injeksi).
+async function ttsCloudToFile({ text, providerId, model, cloudVoice }) {
+  const prov = (settings.providers || []).find(p => p.id === providerId) || activeProvider(settings);
+  if (!prov || !prov.base) throw new Error('Belum ada provider Cloud untuk Text to Speech. Tambah/isi di menu Provider.');
+  const key = getSecret(prov.secret);
+  const base = normalizeBase(prov.base);
+  const res = await fetch(base + '/audio/speech', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}) },
+    body: JSON.stringify({ model: String(model || settings.strings.tts_cloud_model || 'tts-1'),
+      voice: String(cloudVoice || settings.strings.tts_cloud_voice || 'alloy'),
+      input: text, response_format: 'mp3' }) });
+  if (!res.ok) throw new Error('TTS Cloud ' + prov.name + ' HTTP ' + res.status + ': ' + (await res.text()).slice(0, 250)
+    + ' (provider harus mendukung /audio/speech; model/suara bisa diubah di Kelola Model > Text to Speech).');
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length <= 100) throw new Error('TTS Cloud ' + prov.name + ' tidak mengembalikan audio.');
+  fs.mkdirSync(mediaDir(), { recursive: true });
+  const name = 'tts-' + Date.now() + '.mp3';
+  fs.writeFileSync(path.join(mediaDir(), name), buf);
+  const dataUrl = buf.length <= 16 * 1048576 ? 'data:audio/mpeg;base64,' + buf.toString('base64') : null;
+  return { file: name, path: path.join(mediaDir(), name), dataUrl, media: listMedia() };
+}
+function ttsToFile(req) {
+  const { text, voice, rate, lang: ttsLang, source, localModel } = req || {};
+  const clean = String(text || '').trim().slice(0, 8000);
+  if (!clean) return Promise.reject(new Error('Teks kosong.'));
+  if (source === 'cloud') return ttsCloudToFile({ ...req, text: clean });
+  if (source === 'local' && localModel) return Promise.reject(new Error(
+    'Mesin Local Text to Speech (Piper/Kokoro ONNX) belum terpasang di v1.8.0 untuk model ' + localModel
+    + '. Pilih Suara Windows (Local) atau Cloud di pemilih model.'));
+  if (process.platform !== 'win32') return Promise.reject(new Error('File audio TTS memakai suara Windows (SAPI).'));
+  fs.mkdirSync(mediaDir(), { recursive: true });
+  const name = 'tts-' + Date.now() + '.wav';
+  const out = path.join(mediaDir(), name);
+  const script = [
+    'Add-Type -AssemblyName System.Speech',
+    '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+    'try { if ($env:MZ_TTS_VOICE) { $s.SelectVoice($env:MZ_TTS_VOICE) } } catch {}',
+    'try { if ($env:MZ_TTS_LANG) { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::NotSet, [System.Speech.Synthesis.VoiceAge]::NotSet, 0, [System.Globalization.CultureInfo]::GetCultureInfo($env:MZ_TTS_LANG)) } } catch {}',
+    '$s.Rate = [int]$env:MZ_TTS_RATE',
+    '$s.SetOutputToWaveFile($env:MZ_TTS_OUT)',
+    '$s.Speak($env:MZ_TTS_TEXT)',
+    '$s.SetOutputToNull(); $s.Dispose()',
+  ].join('; ');
+  const sapiRate = Math.max(-10, Math.min(10, Math.round(((parseFloat(rate) || 1) - 1) * 10)));
+  const env = { ...process.env, MZ_TTS_TEXT: clean, MZ_TTS_OUT: out,
+    MZ_TTS_VOICE: String(voice || ''), MZ_TTS_LANG: String(ttsLang || ''), MZ_TTS_RATE: String(sapiRate) };
+  return new Promise((resolve, reject) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+      { env, timeout: 180000, windowsHide: true }, err => {
+        let size = 0; try { size = fs.statSync(out).size; } catch {}
+        if (err || size <= 44) {
+          try { fs.unlinkSync(out); } catch {}
+          reject(new Error('Gagal membuat file audio TTS' + (err ? ': ' + String(err.message || err).slice(0, 200) : '.')));
+          return;
+        }
+        const dataUrl = size <= 16 * 1048576
+          ? 'data:audio/wav;base64,' + fs.readFileSync(out).toString('base64') : null;
+        resolve({ file: name, path: out, dataUrl, media: listMedia() });
+      });
+  });
+}
+ipcMain.handle('tts-file', (_e, req) => ttsToFile(req || {}));
 ipcMain.handle('media-image', (_e, req) => mediaImage(req));
 ipcMain.handle('media-video', (_e, req) => mediaVideo(req));
 ipcMain.handle('pick-image', async () => {
@@ -720,6 +851,17 @@ ipcMain.handle('delete-media', (_e, file) => {
   try { fs.unlinkSync(path.join(mediaDir(), path.basename(file || ''))); } catch {}
   return listMedia();
 });
+ipcMain.handle('read-media', (_e, file) => { // pratinjau gambar hasil generate di percakapan
+  const name = path.basename(file || '');
+  if (!/\.(png|jpe?g|webp|gif|wav|mp3|m4a|ogg)$/i.test(name)) return null;
+  const fp = path.join(mediaDir(), name);
+  try { const st = fs.statSync(fp); if (st.size > 16 * 1048576) return null;
+    const ext = name.split('.').pop().toLowerCase();
+    const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
+      wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg' }[ext] || 'application/octet-stream';
+    return `data:${mime};base64,` + fs.readFileSync(fp).toString('base64');
+  } catch { return null; }
+});
 ipcMain.handle('reveal-media', (_e, file) => { shell.showItemInFolder(path.join(mediaDir(), path.basename(file))); return true; });
 
 let cleanedUp = false;
@@ -761,6 +903,7 @@ if (!gotLock) {
     logLine('start v' + app.getVersion() + ' platform=' + process.platform);
     try {
       settings = loadSettings();
+      ensureProviders(); // migrasi preset/key lama jadi entri provider
       fs.mkdirSync(modelsDir(), { recursive: true }); fs.mkdirSync(mediaDir(), { recursive: true });
       loadConvs(); // validasi + backup state rusak sejak awal
       await cleanOrphanLlama();
