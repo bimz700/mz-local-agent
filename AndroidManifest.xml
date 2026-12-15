@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="__PACKAGE__"
+    android:versionCode="16"
+    android:versionName="1.6">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Notifikasi progress download / status agent / hasil tugas (Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Foreground service: download model (dataSync) + agent local (specialUse) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- CPU tetap bangun hanya selama download/generasi aktif -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Lanjutkan download / nyalakan agent lagi setelah HP restart -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Tombol "Izinkan jalan di background" di panel Agent -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Kamera dipakai lewat intent aplikasi kamera bawaan (tanpa izin CAMERA) -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <application
+        android:label="__LABEL__"
+        android:icon="__ICON__"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:supportsRtl="true">
+        <activity
+            android:name="com.budi.aichat.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="stateHidden|adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Template manifest: __PACKAGE__/__LABEL__ diisi build.sh per varian
+     (legacy=com.budi.aichat, mz=com.mz.agent). Nama class tetap
+     com.budi.aichat.* (satu source); applicationId dari package. -->
+        <!-- Provider file kamera (full-res ke cache internal, tanpa AndroidX) -->
+        <provider
+            android:name="com.budi.aichat.CameraFileProvider"
+            android:authorities="__PACKAGE__.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <service
+            android:name="com.budi.aichat.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name="com.budi.aichat.AgentService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local on-device AI agent inference running in background at user request" />
+        </service>
+
+        <service
+            android:name="com.budi.aichat.MediaService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name="com.budi.aichat.ServiceActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="__PACKAGE__.DL_PAUSE" />
+                <action android:name="__PACKAGE__.DL_CANCEL" />
+                <action android:name="__PACKAGE__.DL_RESUME" />
+                <action android:name="__PACKAGE__.AGENT_STOP" />
+                <action android:name="__PACKAGE__.AGENT_STOP_TASK" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.budi.aichat.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

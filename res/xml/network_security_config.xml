@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext HTTP diizinkan supaya Ollama/LM Studio di LAN rumah (http://192.168.x.x) bisa diakses.
+     Provider cloud tetap memakai HTTPS. Jangan pakai HTTP untuk API key di jaringan publik. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

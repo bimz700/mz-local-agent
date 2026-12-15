@@ -1,0 +1,43 @@
+# Signing keys / secrets — never commit
+*.keystore
+*.jks
+*.pem
+*.key
+.env
+.env.*
+credentials*
+*secret*
+local.properties
+
+# Build output
+build/
+dist/
+*.apk
+*.aab
+*.dex
+*.class
+
+# Native build artifacts
+native-libs/
+*.so
+
+# Third-party sources cloned at build time (see README)
+third_party/
+
+# Downloaded AI models and user data
+*.gguf
+*.part
+*.part.meta
+mz-local-agent-backup.zip
+*-backup.zip
+
+# Local toolchain
+tools/
+
+# Test dependency jar (download separately, see README)
+tests/lib/*.jar
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
