@@ -75,6 +75,11 @@ Credits
 
 Created by Bima Aldyansyah.
 
+### Contributors
+
+- Bima Aldyansyah — creator / owner
+- Muse (Meta AI) — co-developer / contributor
+
 Support the Creator
 
 - Sociabuzz: https://sociabuzz.com/bimaldysh
