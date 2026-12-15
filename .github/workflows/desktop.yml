@@ -1,0 +1,64 @@
+name: Desktop (Windows/Linux/macOS)
+# Hasil build ditambahkan sebagai asset ke Release v1.6 yang sudah ada
+# (bukan release/tag baru), berdampingan dengan MzLocalAgent-v1.6.apk.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['desktop/**', '.github/workflows/desktop.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            plat: linux-x64
+            dist: dist:linux
+          - os: windows-latest
+            plat: win-x64
+            dist: dist:win
+          - os: macos-latest
+            plat: macos-arm64
+            dist: dist:mac
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Clone llama.cpp
+        run: git clone --depth 1 https://github.com/ggml-org/llama.cpp ../llama.cpp
+      - name: Build llama-server (CPU)
+        shell: bash
+        run: |
+          cmake -S ../llama.cpp -B ../llama-build -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_BLAS=OFF -DGGML_OPENMP=OFF \
+            -DGGML_LLAMAFILE=OFF -DGGML_RPC=OFF -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_APP=OFF \
+            -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_CONNECT=OFF
+          cmake --build ../llama-build --config Release --target llama-server -j 4
+          mkdir -p resources/llama/${{ matrix.plat }}
+          cp ../llama-build/bin/llama-server* resources/llama/${{ matrix.plat }}/ 2>/dev/null || cp ../llama-build/bin/Release/llama-server* resources/llama/${{ matrix.plat }}/
+          cp ../llama-build/bin/*.so ../llama-build/bin/*.dylib ../llama-build/bin/*.dll resources/llama/${{ matrix.plat }}/ 2>/dev/null || true
+          cp ../llama-build/bin/Release/*.dll resources/llama/${{ matrix.plat }}/ 2>/dev/null || true
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+      - run: npm run ${{ matrix.dist }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mz-local-agent-desktop-${{ matrix.plat }}
+          path: desktop/dist/*
+      # Upload ke Release v1.6 yang sudah ada (tag v1.6), bukan membuat release baru.
+      - name: Attach to existing Release v1.6
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload v1.6 dist/* --clobber --repo ${{ github.repository }}
