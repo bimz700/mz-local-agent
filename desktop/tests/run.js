@@ -55,10 +55,11 @@ for (const prov of ['OpenRouter','OpenAI','fal.ai','Stability AI','Replicate','T
   assert(mainJs.includes(prov), 'provider gambar kehilangan: ' + prov);
 console.log('tests ok: v1.7.1 fokus, single-instance, pemulihan, provider gambar multi');
 
-const wf = fs.readFileSync(__dirname + '/../../.github/workflows/desktop.yml', 'utf8');
-assert(!wf.includes('macos'), 'workflow desktop hanya Windows + Linux, Mac dicoret user');
+const wfPath = [__dirname + '/../../.github/workflows/desktop.yml', __dirname + '/../.github/workflows/desktop.yml'].find(p => fs.existsSync(p));
+const wf = fs.readFileSync(wfPath, 'utf8');
+assert(!wf.includes('macos'), 'workflow desktop hanya Windows, Linux/Mac dicoret user');
 assert(wf.includes('windows-latest') && !wf.includes('ubuntu') && !wf.includes('macos'));
-console.log('tests ok: workflow desktop hanya Windows + Linux');
+console.log('tests ok: workflow desktop hanya Windows');
 
 const css = fs.readFileSync(__dirname + '/../renderer/style.css', 'utf8');
 for (const needle of ['scrollbar-width:thin','::-webkit-scrollbar-thumb','scrollbar-color:#33333b transparent'])
