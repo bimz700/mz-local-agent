@@ -1,0 +1,81 @@
+# Mz Local Agent — Desktop (Windows / Linux / macOS)
+
+Aplikasi chat AI desktop: cloud provider, local server PC, dan local offline
+GGUF via llama.cpp. Versi desktop dari Mz Local Agent Android v1.6, dengan
+format backup yang kompatibel dua arah HP ↔ PC.
+
+**Dibuat oleh Bima Aldyansyah bersama Muse (Meta AI).**
+
+## Kontributor
+
+- Bima Aldyansyah — pembuat & pemilik
+- Muse (Meta AI) — kontributor / pengembang bersama
+
+## Fitur
+
+- Multi-percakapan tersimpan lokal, pencarian, sidebar percakapan.
+- Cloud: OpenRouter, OpenAI, Groq, DeepSeek, Together AI, Custom
+  (OpenAI-compatible). API key milik pengguna, disimpan di keychain OS
+  (safeStorage Electron) bila tersedia, tidak pernah ikut backup.
+- Local server PC: Ollama / LM Studio lewat URL OpenAI-compatible.
+- Local offline: katalog 14 model GGUF yang sama dengan Android (termasuk
+  grup Uncensored), download 4 koneksi paralel dengan Pause/Lanjut/Batal +
+  kecepatan, chat streaming "Agent mengetik… X dtk", tombol Stop.
+  Mesin: `llama-server` (llama.cpp) dibundel sebagai sidecar, CPU multi-core.
+- Backup kategori wajib: ekspor/impor format yang sama dengan Android
+  (`mz-local-agent-backup.zip`: percakapan, pengaturan non-rahasia, model,
+  galeri; tanpa API key) — bisa pindah HP ↔ PC.
+- Edit file teks/kode dengan pratinjau diff + backup `.bak`, lampiran foto
+  untuk vision cloud, Media generate/edit gambar (OpenRouter) dan generate
+  video (fal.ai).
+- Generate tetap jalan saat window diminimize; notifikasi hanya saat
+  balasan selesai dan aplikasi tidak fokus.
+- UI hitam elegan, bahasa Indonesia/English mengikuti locale (bisa diganti
+  di Pengaturan).
+
+## Download
+
+Installer Windows/Linux/macOS dilampirkan di
+[Release v1.6](https://github.com/bimz700/mz-local-agent/releases/tag/v1.6)
+yang sama dengan APK Android.
+
+## Build dari source
+
+Butuh Node.js 22+, CMake, compiler C++.
+
+```bash
+git clone --depth 1 https://github.com/ggml-org/llama.cpp ../llama.cpp
+cmake -S ../llama.cpp -B ../llama-build -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+  -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+cmake --build ../llama-build --config Release --target llama-server -j 4
+mkdir -p resources/llama/linux-x64   # win-x64 / macos-arm64 di OS lain
+cp ../llama-build/bin/llama-server* ../llama-build/bin/*.so resources/llama/linux-x64/
+npm install
+npm test
+npm start          # jalankan dev
+npm run dist:linux # AppImage + tar.gz (dist:win / dist:mac di OS masing-masing)
+```
+
+CI: `.github/workflows/desktop.yml` membangun installer
+Windows/Linux/macOS dan (saat dijalankan manual) melampirkannya ke
+Release v1.6 yang sudah ada.
+
+## Credit
+
+Dukung Kreator: [Sociabuzz](https://sociabuzz.com/bimaldysh) ·
+[Saweria](https://saweria.co/BimaGigu)
+
+Media Sosial: [Facebook](https://www.facebook.com/bima.aldyansyah) ·
+[TikTok](https://www.tiktok.com/@bimasianakpintar) ·
+[Instagram](https://www.instagram.com/bimaldysh) ·
+[GitHub](https://github.com/bimz700)
+
+Teknologi: llama.cpp (MIT), model katalog dari pembuatnya via Hugging Face
+(Qwen/Alibaba, Llama/Meta, Gemma/Google, Phi/Microsoft, DeepSeek,
+Dolphin/Cognitive Computations, abliterated mradermacher, Muse-Glimmer
+0bserverx), OpenRouter, fal.ai, Ollama, LM Studio. Model dan layanan pihak
+ketiga milik pemiliknya masing-masing dan tunduk pada lisensi/ketentuan
+mereka; API key dan saldo milik pengguna.
+
+Lisensi MIT — lihat `LICENSE`.

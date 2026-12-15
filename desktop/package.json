@@ -1,0 +1,61 @@
+{
+  "name": "mz-local-agent",
+  "version": "1.6.0",
+  "description": "Mz Local Agent \u2014 desktop AI chat: cloud, local server, and offline local models (llama.cpp). By Bima Aldyansyah.",
+  "main": "src/main.js",
+  "author": "Bima Aldyansyah",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/run.js",
+    "dist:linux": "electron-builder --linux AppImage tar.gz",
+    "dist:win": "electron-builder --win nsis portable",
+    "dist:mac": "electron-builder --mac dmg zip"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16"
+  },
+  "build": {
+    "appId": "com.mz.agent.desktop",
+    "productName": "Mz Local Agent",
+    "files": [
+      "src/**",
+      "renderer/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/llama",
+        "to": "llama"
+      }
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "category": "Utility",
+      "icon": "build/icon.png"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.png"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.utilities",
+      "icon": "build/icon.png"
+    },
+    "artifactName": "MzLocalAgent-${version}-${os}-${arch}.${ext}"
+  }
+}

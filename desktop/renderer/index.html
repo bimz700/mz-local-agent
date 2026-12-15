@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><title>Mz Local Agent</title>
+<link rel="stylesheet" href="style.css"></head>
+<body>
+<aside id="sidebar">
+  <div class="brand"><span class="logo">M</span><div><b>Mz Local Agent</b><small id="ver"></small></div></div>
+  <button id="newChat" class="primary"></button>
+  <input id="search" type="search">
+  <div id="convList"></div>
+  <nav id="sideNav"></nav>
+</aside>
+<main>
+  <header><button id="modeChip"></button><span id="status"></span></header>
+  <div id="messages"></div>
+  <div id="attachBar"></div>
+  <div id="composer">
+    <button id="attachBtn" title="+">+</button>
+    <textarea id="input" rows="1"></textarea>
+    <button id="sendBtn">↑</button>
+  </div>
+  <div id="attachMenu" class="hidden"></div>
+</main>
+<div id="panel" class="hidden"><div id="panelCard">
+  <div id="panelHead"><b id="panelTitle"></b><button id="panelClose">✕</button></div>
+  <div id="panelBody"></div>
+</div></div>
+<div id="modeMenu" class="hidden"></div>
+<script src="app.js"></script>
+</body></html>

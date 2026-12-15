@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.tmp/
+.npm-cache/
+native-build/
+resources/llama/
+*.gguf
+*.zip
+secrets.json
+.env*
