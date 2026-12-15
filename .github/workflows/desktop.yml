@@ -64,7 +64,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mz-local-agent-desktop-${{ matrix.plat }}
-          path: desktop/dist/*
+          path: desktop/dist/*.exe
       # Upload ke Release v1.6 yang sudah ada (tag v1.6), bukan membuat release baru.
       - name: Attach to Release ${{ inputs.release_tag }}
         if: github.event_name == 'workflow_dispatch'
@@ -73,6 +73,6 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          files=(dist/*.AppImage dist/*.deb dist/*.tar.gz dist/*.exe)
+          files=(dist/*.exe)
           echo "Uploading: ${files[*]}"
           gh release upload "${{ inputs.release_tag }}" "${files[@]}" --clobber --repo ${{ github.repository }}
