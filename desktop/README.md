@@ -26,8 +26,17 @@ format backup yang kompatibel dua arah HP ↔ PC.
   (`mz-local-agent-backup.zip`: percakapan, pengaturan non-rahasia, model,
   galeri; tanpa API key) — bisa pindah HP ↔ PC.
 - Edit file teks/kode dengan pratinjau diff + backup `.bak`, lampiran foto
-  untuk vision cloud, Media generate/edit gambar (OpenRouter) dan generate
-  video (fal.ai).
+  untuk vision cloud, generate/edit gambar dan generate video (fal.ai) dari
+  pemilih kategori di sebelah tombol + composer (Chat, Text to Speech, Text
+  to Video, Text to Image, Image to Image, Image to Text, Video to Text) —
+  tanpa menu Media terpisah; hasil masuk percakapan dan Galeri.
+- Tiap kategori bisa memilih **Cloud** (provider dari menu Provider) atau
+  **Local** (model offline terdownload dari katalog kategori itu) lewat chip
+  model di atas / blok Cloud | Local di Kelola Model; pilihan tersimpan per
+  kategori dan dipakai saat chat/generate kategori itu. Local yang mesinnya
+  belum terpasang (gambar/video/TTS katalog) diberi badge dan error jujur,
+  tidak diam-diam pindah Cloud; Text to Speech Cloud memakai
+  `/audio/speech` provider pilihan, Local-nya suara Windows.
 - Generate tetap jalan saat window diminimize; notifikasi hanya saat
   balasan selesai dan aplikasi tidak fokus.
 - UI hitam elegan, bahasa Indonesia/English mengikuti locale (bisa diganti
@@ -112,7 +121,7 @@ Lisensi MIT — lihat `LICENSE`.
   rusak dibackup dan direset aman, log di `startup.log` folder data aplikasi.
 - Generate gambar multi-provider: OpenRouter, OpenAI, fal.ai, Stability AI,
   Replicate, Together AI, dan Custom OpenAI-compatible. Pilih di Pengaturan
-  Provider atau panel Media; API key per provider tersimpan aman, model bisa
+  Provider atau Kelola Model per kategori; API key per provider tersimpan aman, model bisa
   diedit, hasil masuk Galeri. Edit gambar untuk provider yang mendukung
   (Stability/Together hanya generate baru di aplikasi ini).
 - Installer Windows kini setup wizard (sambutan, License Agreement MIT,
