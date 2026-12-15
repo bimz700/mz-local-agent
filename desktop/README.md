@@ -79,3 +79,21 @@ ketiga milik pemiliknya masing-masing dan tunduk pada lisensi/ketentuan
 mereka; API key dan saldo milik pengguna.
 
 Lisensi MIT — lihat `LICENSE`.
+
+
+## v1.7.0
+
+- Bagian **Kelola Model** yang jelas di sidebar dan topbar: katalog 14 model
+  (termasuk Uncensored) dengan status download/Pause/Lanjut/Batal/Pakai/Hapus,
+  folder model + buka folder, total ruang terpakai, impor file GGUF dari disk.
+- Pengaturan Provider selengkap Android: Bahasa (Otomatis region/Indonesia/
+  English), Provider, Base URL, API key + tampilkan/hapus, Nama model +
+  Ambil daftar model, Tes koneksi, Local server PC Ollama/LM Studio,
+  System prompt, Temperature, Max tokens, Media (model gambar, endpoint dan
+  API key fal.ai), Backup, dan Credit.
+- Panel Media disamakan dengan Android: tab Gambar/Edit/Video, Prompt,
+  Pilih/Hapus gambar sumber, model gambar + rasio, Video fal.ai (API key,
+  endpoint, durasi, rasio, JSON tambahan), Konfirmasi biaya, Simpan ke
+  Galeri/Bagikan/Putar video, dan Galeri hasil media.
+- Menu titik tiga (⋯) di tiap percakapan sidebar (Buka/Ganti nama/Hapus)
+  dan per pesan (Salin pesan/Hapus pesan).
