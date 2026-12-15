@@ -1,4 +1,4 @@
-name: Desktop (Windows/Linux)
+name: Desktop (Windows)
 # Hasil build dilampirkan ke Release sesuai input tag (default v1.7),
 # berdampingan dengan APK Android versi yang sama.
 on:
@@ -18,9 +18,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
-            plat: linux-x64
-            dist: dist:linux
           - os: windows-latest
             plat: win-x64
             dist: dist:win
