@@ -7,13 +7,19 @@ let speakingIdx = -1, composerMode = 'chat', generatingKind = 'chat';
 const mediaPreview = {}; // file galeri -> dataUrl pratinjau sesi ini (tidak disimpan ke percakapan)
 let panelKind = ''; // panel terbuka (untuk ikon aktif di rel sidebar)
 let openCats = new Set(), modelQuery = ''; // lipatan kategori Kelola Model (tanpa subkategori bersarang)
+// Daftar suara perangkat (bisa puluhan) + model suara unduhan Piper/Kokoro
+// (mesinnya belum jalan) sama-sama terlipat default: yang tampil ringkas
+// jalur yang berfungsi (suara aktif), daftar panjang dibuka manual.
+let deviceVoicesOpen = false, ttsDownloadsOpen = false;
 // Kelola Model SELALU mulai semua kategori terlipat saat pertama dibuka,
 // dari jalur mana pun (sidebar / composer / pemilih Cloud+Local): tidak ada
 // kategori yang sudah terbuka. Render ulang di dalam panel (Pakai, Download,
 // Pause, pilih Cloud/Local) tidak memanggil ini, jadi lipatan pilihan user
 // selama panel terbuka tetap dipertahankan.
-function resetModelFolds() { openCats = new Set(); modelQuery = ''; }
+function resetModelFolds() { openCats = new Set(); modelQuery = '';
+  deviceVoicesOpen = false; ttsDownloadsOpen = false; }
 let provEditId = '', provDraft = {}, provExtra = { media: false, more: false }; // menu Provider
+let provAddOpen = false; // pilihan preset Tambah provider (terlipat default)
 let fitNotice = null; const fitDismissed = new Set(); // pemberitahuan ganti model per kategori
 const T = {
   id: { newChat:'+ Chat baru', search:'Cari percakapan…', input:'Tulis pesan…', settings:'Provider', models:'Kelola Model', gallery:'Galeri hasil media', backup:'Backup', credit:'Credit',
@@ -103,12 +109,34 @@ function voiceDisplayList() {
 const humanVoiceName = v => (voiceDisplayList().find(x => x.voice === v
   || x.voice.voiceURI === v?.voiceURI) || {}).human
   || (lang === 'id' ? 'Suara Windows' : 'Windows voice');
-// Kalimat sample persis permintaan user: tombol Sample cloud per
-// provider/model dan Play sample TTS (Windows/model local/cloud) selalu
-// meng-generate/mengucapkan kalimat ini apa adanya, bukan file statis.
-const SAMPLE_PHRASE = 'hai aku ai agent mu siap melayani';
+// Sample tiap kategori BEDA sesuai kemampuannya (local + cloud).
+// Kalimat sample suara HANYA untuk Text to Speech:
+// Play sample suara Windows/model local dan Sample TTS Cloud selalu
+// mengucapkan kalimat ini apa adanya, bukan file statis.
+const TTS_SAMPLE_PHRASE = 'hai aku ai agent mu siap melayani';
+// Prompt sample kategori lain: Chat tanya-jawab, gambar prompt gambar,
+// edit gaya/warna, video prompt adegan, baca gambar/video contoh
+// penjelasan, Semua dalam Satu contoh multimodal.
+const SAMPLE_PROMPTS = {
+  chat: { id: 'Jelaskan fotosintesis dalam satu kalimat.',
+          en: 'Explain photosynthesis in one sentence.' },
+  omni: { id: 'Jelaskan gambar atau video yang aku lampirkan, lalu jawab pertanyaanku tentang isinya.',
+          en: 'Explain the image or video I attach, then answer my question about it.' },
+  tts: { id: TTS_SAMPLE_PHRASE, en: TTS_SAMPLE_PHRASE },
+  t2v: { id: 'Ombak pelan di pantai saat senja, kamera bergerak perlahan ke arah matahari terbenam, klip 5 detik.',
+         en: 'Gentle waves on a beach at dusk, camera slowly moving toward the sunset, 5 second clip.' },
+  t2i: { id: 'Gunung dan matahari terbit di atas danau yang tenang, gaya lukisan, warna hangat.',
+         en: 'Mountains and sunrise over a calm lake, painting style, warm colors.' },
+  i2i: { id: 'Ubah gambar ini jadi gaya lukisan cat air dengan warna cerah saat matahari terbit, komposisinya tetap sama.',
+         en: 'Turn this image into a bright sunrise watercolor painting style, keep the same composition.' },
+  i2t: { id: 'Jelaskan gambar ini: apa saja yang terlihat, warna dominannya, dan suasana gambarnya.',
+         en: 'Explain this image: what is visible, its dominant colors, and its mood.' },
+  v2t: { id: 'Jelaskan isi video ini secara runtut dari awal sampai akhir berdasarkan frame-nya.',
+         en: 'Explain this video in order from start to finish based on its frames.' },
+};
+const samplePrompt = cat => (SAMPLE_PROMPTS[cat] || SAMPLE_PROMPTS.chat)[lang === 'id' ? 'id' : 'en'];
 let sampleConfirmed = false; // konfirmasi biaya/kuota sample sudah dijawab
-const voiceSampleText = () => SAMPLE_PHRASE;
+const voiceSampleText = () => TTS_SAMPLE_PHRASE;
 function speakVoiceSample(v) {
   if (!v) return;
   $('status').textContent = (lang === 'id' ? 'Sample: ' : 'Sample: ') + humanVoiceName(v)
@@ -391,9 +419,13 @@ function localOptions(cat) {
       disabled, engineDead: !ready, incomplete: ready && !complete,
       fit: disabled ? 'no' : 'yes' };
   };
+  // TTS Local yang berfungsi = suara perangkat (SAPI/Windows). Model unduhan
+  // Piper/Kokoro yang mesinnya belum jalan TIDAK ditampilkan sebagai pilihan
+  // di pemilih (tetap ada di Kelola Model, terlipat + berlabel jujur, bisa
+  // dihapus); hanya model TTS yang mesinnya benar-benar jalan yang muncul.
   if (cat === 'tts') return [{ value: '', name: idn ? 'Suara Windows' : 'Windows voice',
-      sub: idn ? 'bawaan, offline, jalan sekarang' : 'built-in, offline, works now', fit: 'yes' },
-    ...dl.filter(d => d.category === 'tts').map(opt)];
+      sub: idn ? 'suara perangkat, offline, jalan sekarang' : 'device voice, offline, works now', fit: 'yes' },
+    ...dl.filter(d => d.category === 'tts').map(opt).filter(o => !o.disabled)];
   if (cat === 'chat') return dl.filter(d => !d.category || ['chat', 'i2t', 'omni'].includes(d.category)).map(opt);
   if (cat === 'i2t' || cat === 'v2t') {
     const vision = dl.filter(d => { const e = catalogEntry(d.file); return e && e.mmproj; }).map(opt);
@@ -566,11 +598,11 @@ function setCatChoice(cat, source, value) {
     if ((o && o.disabled) || (e && !entryEngineReady(e))) {
       const idn = lang === 'id';
       $('status').textContent = idn
-        ? `${e?.name || value} belum bisa dipilih: mesin Local-nya belum terpasang di Windows v1.8.4. `
+        ? `${e?.name || value} belum bisa dipilih: mesin Local-nya belum terpasang di Windows v1.8.5. `
           + (cat === 'tts' ? 'Pakai Suara Windows (Local) atau Cloud.'
             : cat === 'v2t' ? 'Pakai vision Local/Cloud dari frame video.'
             : 'Pakai Cloud di pemilih model.')
-        : `${e?.name || value} cannot be selected yet: its Local engine is not bundled on Windows v1.8.4. `
+        : `${e?.name || value} cannot be selected yet: its Local engine is not bundled on Windows v1.8.5. `
           + (cat === 'tts' ? 'Use the Windows voice (Local) or Cloud.' : 'Use Cloud in the model picker.');
       return false;
     }
@@ -640,8 +672,14 @@ function catFit(cat) {
   // wajib dialihkan otomatis ke jalur berfungsi, dengan pemberitahuan.
   const savedOpt = source === 'local' && savedVal !== undefined
     ? opts.find(o => o.value === savedVal) : null;
-  const engineDead = !!(savedOpt && savedOpt.engineDead);
-  const incomplete = !!(savedOpt && savedOpt.incomplete);
+  // Cek juga langsung ke katalog: model mesin-mati yang sudah tidak
+  // ditampilkan di pemilih (mis. Piper/Kokoro TTS) tetap harus dialihkan
+  // terlihat bila terlanjur tersimpan aktif, bukan diam-diam jatuh.
+  const savedEntry = source === 'local' && savedVal ? catalogEntry(savedVal) : null;
+  const engineDead = !!((savedOpt && savedOpt.engineDead)
+    || (savedEntry && !entryEngineReady(savedEntry)));
+  const incomplete = !!((savedOpt && savedOpt.incomplete)
+    || (savedEntry && entryEngineReady(savedEntry) && !packageState(savedEntry).complete));
   let reason = '';
   if (engineDead) reason = 'engine';
   else if (incomplete) reason = 'incomplete';
@@ -657,6 +695,8 @@ function catFit(cat) {
       || (S.videoProviders || []).find(x => x.id === fromValue) : null;
   const fromLabel = savedOpt
     ? optLabel(source, savedOpt)
+    : savedEntry && (engineDead || incomplete)
+    ? 'Local · ' + savedEntry.name
     : badProv
     ? 'Cloud · ' + (badProv.name || fromValue) + (badProv.model ? ' · ' + badProv.model : '')
     : stale
@@ -667,7 +707,8 @@ function catFit(cat) {
     const list = src === 'cloud' ? cloudOptions(cat) : localOptions(cat);
     for (const o of list) {
       if (o.disabled || o.fit === 'no' || o.keyMissing) continue;
-      if (src === source && o.value === value && !stale && !incapable && !inheritedBad) continue; // yang sekarang
+      if (src === source && o.value === value && !stale && !incapable && !inheritedBad
+        && !engineDead && !incomplete) continue; // yang sekarang (kecuali yang sekarang mesin-mati: jalur berfungsi bawaan tetap kandidat)
       candidates.push({ source: src, value: o.value, fit: o.fit || 'unknown',
         label: optLabel(src, o), short: optShort(src, o) });
     }
@@ -813,9 +854,13 @@ function fitBarAction(act) {
 function localCatalogRows(cat) {
   const idn = lang === 'id';
   if (cat === 'chat') return []; // katalog chat banyak: cukup baris Download
+  // TTS: model unduhan Piper/Kokoro mesinnya belum jalan, jadi tidak
+  // dipajang di pemilih sebagai pilihan Local; Local TTS = suara perangkat
+  // yang berfungsi. Katalog unduhannya tetap di Kelola Model (terlipat,
+  // berlabel belum bisa dipakai + peringatan sebelum download).
+  if (cat === 'tts') return [];
   const entries = (S.extraCatalog || []).filter(m =>
-    m.category === cat || (m.also || []).includes(cat)
-    || (cat === 'v2t' && (m.category === 'i2t' || m.category === 'omni')));
+    m.category === cat || (m.also || []).includes(cat));
   const downloadedPrimary = new Set(localOptions(cat).map(o => o.value));
   return entries.filter(m => !downloadedPrimary.has(m.file)).map(m => {
     const st = packageState(m), ready = entryEngineReady(m);
@@ -846,12 +891,13 @@ function srcPickHtml(cat, inPanel) {
       <span class="srcMain"><b>${esc(o.name)}</b>${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span>
       ${o.badge ? `<span class="srcBadge">${esc(o.badge)}</span>` : ''}
       ${o.keyMissing ? `<span class="srcBadge warn">${idn ? 'key belum ada' : 'no key'}</span>` : ''}</button>`;
-    // Tombol Sample per provider/model Cloud: generate persis SAMPLE_PHRASE
-    // sesuai kategori, setelah konfirmasi biaya/kuota (lihat sampleCloud).
+    // Tombol Sample per provider/model Cloud: generate prompt sample
+    // kategori itu (frasa TTS hanya untuk Text to Speech), setelah
+    // konfirmasi biaya/kuota (lihat sampleCloud).
     if (source !== 'cloud') return pickBtn;
     return `<div class="srcRowWrap">${pickBtn}<button class="srcSample" data-samplecloud="${cat}|${esc(o.value)}"
-      title="${esc(idn ? 'Sample: generate “' + SAMPLE_PHRASE + '” dengan provider ini (konfirmasi biaya/kuota dulu)'
-                       : 'Sample: generate “' + SAMPLE_PHRASE + '” with this provider (cost/quota confirmation first)')}">▶ Sample</button></div>`;
+      title="${esc(idn ? 'Sample ' + catName(cat) + ': “' + samplePrompt(cat) + '” dengan provider ini (konfirmasi biaya/kuota dulu)'
+                       : catName(cat) + ' sample: “' + samplePrompt(cat) + '” with this provider (cost/quota confirmation first)')}">▶ Sample</button></div>`;
   };
   const goRow = (name, sub, badge) => `<button class="srcRow srcGo" data-gomodels="${cat}">
       <span class="srcDot">○</span>
@@ -878,8 +924,9 @@ function srcPickHtml(cat, inPanel) {
       ${local.map(o => row('local', o, src === 'local' && o.value === catLocalFile(cat))).join('')}${localGo}</div>
   </div>`;
 }
-// Sample Cloud per provider/model: kalimat/prompt persis SAMPLE_PHRASE,
-// sesuai kategori. Wajib konfirmasi biaya/kuota dulu (sample bisa berbayar
+// Sample Cloud per provider/model: prompt sample SESUAI KATEGORI
+// (samplePrompt; frasa "hai aku…" hanya Text to Speech). Wajib konfirmasi
+// biaya/kuota dulu (sample bisa berbayar
 // atau makan free tier terbatas — tidak ada yang gratis tanpa batas),
 // termasuk TTS Cloud. Server LAN (Ollama/LM Studio) tanpa biaya API.
 async function sampleCloud(cat, value) {
@@ -896,19 +943,25 @@ async function sampleCloud(cat, value) {
     openPanel('settings'); return;
   }
   const lan = /ollama|lm studio/i.test(o.name) && cat !== 't2i' && cat !== 't2v';
+  const prompt = samplePrompt(cat);
+  const needAttach = (cat === 'i2i' || cat === 'i2t') && attach?.kind !== 'photo'
+    ? (idn ? '\n\nKamu akan diminta memilih gambar sumber dulu.' : '\n\nYou will be asked to pick a source image first.')
+    : cat === 'v2t' && attach?.kind !== 'video'
+    ? (idn ? '\n\nKamu akan diminta memilih file video dulu.' : '\n\nYou will be asked to pick a video file first.') : '';
   const ok = await askConfirm(idn
-    ? `Sample ${catName(cat)} lewat ${o.name}${o.sub ? ' · ' + o.sub : ''} dengan kalimat/prompt persis:\n“${SAMPLE_PHRASE}”\n\n`
+    ? `Sample ${catName(cat)} lewat ${o.name}${o.sub ? ' · ' + o.sub : ''} dengan prompt sample:\n“${prompt}”\n\n`
       + (lan ? 'Server LAN milikmu: tanpa biaya API, tapi memakai PC server itu. Lanjut?'
              : 'Generate ini memakai API key/saldo/kuota provider itu dan bisa berbayar; free tier (bila ada) terbatas, bukan gratis tanpa batas. Lanjut?')
-      + (o.note ? '\n\n' + o.note : '')
-    : `Sample ${catName(cat)} via ${o.name}${o.sub ? ' · ' + o.sub : ''} with the exact sentence/prompt:\n“${SAMPLE_PHRASE}”\n\n`
+      + needAttach + (o.note ? '\n\n' + o.note : '')
+    : `Sample ${catName(cat)} via ${o.name}${o.sub ? ' · ' + o.sub : ''} with the sample prompt:\n“${prompt}”\n\n`
       + (lan ? 'Your LAN server: no API cost, but it uses that PC. Continue?'
-             : 'This generation uses that provider API key/balance/quota and may cost money; any free tier is limited, not unlimited free. Continue?'));
+             : 'This generation uses that provider API key/balance/quota and may cost money; any free tier is limited, not unlimited free. Continue?')
+      + needAttach);
   if (!ok) { focusInput(); return; }
   setCatChoice(cat, 'cloud', value);
   closePanel();
   setComposerMode(cat, false);
-  $('input').value = SAMPLE_PHRASE;
+  $('input').value = prompt;
   sampleConfirmed = true; // jangan konfirmasi biaya dua kali di send*
   try { await send(); } finally { sampleConfirmed = false; }
 }
@@ -981,7 +1034,7 @@ function renderSidebar() {
     .map(([k,v,c])=>`<button data-panel="${k}" class="${c}${panelKind===k?' on':''}" data-tip="${esc(v)}" aria-label="${esc(v)}"><span class="navIcon">${NAV_ICONS[k]}</span><span class="navLabel">${esc(v)}</span></button>`).join('');
   document.querySelectorAll('#sideNav button').forEach(b => b.onclick = () => {
     if (b.dataset.panel === 'models') resetModelFolds();
-    if (b.dataset.panel === 'settings') { provEditId = ''; provDraft = {}; }
+    if (b.dataset.panel === 'settings') { provEditId = ''; provDraft = {}; provAddOpen = false; }
     openPanel(b.dataset.panel);
   });
 }
@@ -1310,7 +1363,7 @@ function openPanelHtml(title, html, foot = '') {
   $('panel').classList.remove('hidden');
 }
 function closePanel() {
-  panelKind = ''; provEditId = ''; provDraft = {};
+  panelKind = ''; provEditId = ''; provDraft = {}; provAddOpen = false;
   $('panel').classList.add('hidden'); $('ctxMenu').classList.add('hidden'); $('modeMenu').classList.add('hidden'); $('attachMenu').classList.add('hidden'); $('catMenu').classList.add('hidden');
   document.querySelectorAll('#sideNav button').forEach(b => b.classList.remove('on'));
   focusInput();
@@ -1338,25 +1391,61 @@ const MODEL_CAT_ICONS = Object.fromEntries([
   ...COMPOSER_MODES.map(m => [m.key, m.icon]),
   ['omni', svgIcon('<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 7l1.4 3.6L17 12l-3.6 1.4L12 17l-1.4-3.6L7 12l3.6-1.4z"/>')],
 ]);
-// Urutan tampil model Chat saja (Ringan -> Uncensored), BUKAN subkategori:
-// membuka kategori langsung daftar model, tier jadi label kecil di kartu.
-const CHAT_TIER_ORDER = ['Ringan', 'Seimbang', 'Berat', 'Eksperimental', 'Uncensored'];
+// Tingkat model local semua kategori (Ringan -> Uncensored), BUKAN
+// subkategori bersarang: membuka kategori langsung daftar model, tingkat
+// jadi label kecil di kartu + chip filter satu baris di atas daftarnya.
+const MODEL_TIERS = ['Ringan', 'Seimbang', 'Berat', 'Eksperimental', 'Uncensored'];
+const tierRank = m => { const i = MODEL_TIERS.indexOf(m.tier); return i < 0 ? MODEL_TIERS.length : i; };
+const tierFilter = {}; // cat -> tingkat terpilih ('' = Semua), per sesi panel
+function tierChipsHtml(cat, entries, idn) {
+  const cur = tierFilter[cat] || '';
+  const counts = {};
+  for (const m of entries) if (m.tier) counts[m.tier] = (counts[m.tier] || 0) + 1;
+  const chip = (val, label) => `<button class="tierChip${cur === val ? ' on' : ''}" data-tierfilter="${cat}|${val}"
+    aria-pressed="${cur === val}">${label}</button>`;
+  return `<div class="tierChips" role="group" aria-label="${idn ? 'Filter tingkat model' : 'Model tier filter'}">`
+    + chip('', idn ? 'Semua' : 'All')
+    + MODEL_TIERS.filter(tier => counts[tier]).map(tier => chip(tier, tier + ' · ' + counts[tier])).join('')
+    + `</div><p class="muted tierNote">${idn
+      ? 'Tingkat = beban relatif di kategori ini; cek ukuran + RAM di kartu. Uncensored hanya varian yang memang bebas.'
+      : 'Tier = relative load within this category; check size + RAM on the card. Uncensored only for genuinely free variants.'}</p>`;
+}
+// Buka/lipat daftar suara perangkat; default terlipat ringkas (suara aktif
+// + Sample + tombol lihat), daftar panjangnya dibuka manual saja.
+function toggleDeviceVoices() {
+  deviceVoicesOpen = !deviceVoicesOpen;
+  const box = $('ttsVoice-tts'); if (box) fillTtsVoices(box);
+  return deviceVoicesOpen;
+}
 function fillTtsVoices(box) {
   const idn = lang === 'id';
   const list = voiceDisplayList();
   const cur = ttsPickVoice();
-  if (!list.length) {
-    box.innerHTML = `<p class="muted">${idn ? 'Suara bawaan Windows' : 'Windows default voice'}</p>`;
-    return;
-  }
-  box.innerHTML = `<div class="voiceList">` + list.map(({ voice: v, human, tech }, i) => {
-    const on = cur && (v.voiceURI === cur.voiceURI || v.name === cur.name);
-    return `<div class="voiceRow${on ? ' on' : ''}">
-      <span class="voiceMain"><b>${esc(human)}</b><small>${esc(tech)}</small></span>
-      <button data-voicesample="${i}">▶ ${idn ? 'Putar sample' : 'Play sample'}</button>
-      <button data-voicepick="${i}" ${on ? 'disabled' : ''}>${on ? t('active') : t('use')}</button>
+  const curHuman = cur ? humanVoiceName(cur)
+    : (idn ? 'Suara bawaan Windows' : 'Windows default voice');
+  // Ringkasan selalu tampil: ini jalur TTS Local yang benar-benar jalan.
+  const head = `<div class="voiceHead">
+      <span class="voiceMain"><small>${idn ? 'Suara perangkat (Windows/SAPI) — jalan sekarang, offline' : 'Device voices (Windows/SAPI) — work now, offline'}</small>
+      <b>${esc(curHuman)}</b><small>${list.length} ${idn ? 'suara di perangkat ini' : 'voices on this device'}</small></span>
+      <button data-voiceactivesample="1" title="${esc(idn ? 'Sample suara aktif: “' + TTS_SAMPLE_PHRASE + '”' : 'Active voice sample: “' + TTS_SAMPLE_PHRASE + '”')}">▶ Sample</button>
+      ${list.length ? `<button data-voicetoggle="1" aria-expanded="${deviceVoicesOpen}">${deviceVoicesOpen
+        ? (idn ? 'Sembunyikan ▴' : 'Hide ▴')
+        : (idn ? `Lihat ${list.length} suara ▾` : `Show ${list.length} voices ▾`)}</button>` : ''}
     </div>`;
-  }).join('') + `</div>`;
+  box.innerHTML = head + (list.length
+    ? `<div class="voiceList${deviceVoicesOpen ? '' : ' hidden'}" id="deviceVoiceList">`
+      + list.map(({ voice: v, human, tech }, i) => {
+        const on = cur && (v.voiceURI === cur.voiceURI || v.name === cur.name);
+        return `<div class="voiceRow${on ? ' on' : ''}">
+          <span class="voiceMain"><b>${esc(human)}</b><small>${esc(tech)}</small></span>
+          <button data-voicesample="${i}">▶ ${idn ? 'Putar sample' : 'Play sample'}</button>
+          <button data-voicepick="${i}" ${on ? 'disabled' : ''}>${on ? t('active') : t('use')}</button>
+        </div>`;
+      }).join('') + `</div>`
+    : '');
+  box.querySelectorAll('[data-voicetoggle]').forEach(b => b.onclick = toggleDeviceVoices);
+  box.querySelectorAll('[data-voiceactivesample]').forEach(b => b.onclick = () =>
+    cur ? speakVoiceSample(cur) : speakText(TTS_SAMPLE_PHRASE));
   box.querySelectorAll('[data-voicesample]').forEach(b => b.onclick = () =>
     speakVoiceSample(list[+b.dataset.voicesample].voice));
   box.querySelectorAll('[data-voicepick]').forEach(b => b.onclick = () => {
@@ -1401,13 +1490,14 @@ async function extractVideoFrames(file, count) {
 }
 // Kartu model ringkas: nama (+ label kecil mis. tier Chat), ukuran · RAM,
 // status, tombol Contoh + info. Tanpa subkategori/lipatan di dalam kategori.
-function modelCard({ id, name, meta, status, buttons, info, search, barPct, cats, tag, sample }) {
+function modelCard({ id, name, meta, status, buttons, info, search, barPct, cats, tag, sample, tier, section, warn }) {
   const idn = lang === 'id';
-  return `<div class="card modelCard" data-search="${esc(search)}" data-cats="${cats || ''}">
+  return `<div class="card modelCard" data-search="${esc(search)}" data-cats="${cats || ''}" data-tier="${esc(tier || tag || '')}" data-section="${esc(section || '')}">
     <div class="modelTop"><b>${esc(name)}</b>${tag ? `<span class="modelTag">${esc(tag)}</span>` : ''}<span style="flex:1"></span>
       ${sample ? `<button class="sampleBtn" data-sample="${id}">${idn ? 'Contoh' : 'Sample'}</button>` : ''}
       ${info ? `<button class="infoBtn" data-info="${id}" title="Info" aria-label="Info">i</button>` : ''}</div>
     <div class="muted">${meta} · <span id="dlstat-${id}">${status}</span></div>
+    ${warn ? `<p class="modelWarn">${warn}</p>` : ''}
     ${barPct !== undefined ? `<div class="bar"><i id="dlbar-${id}" style="width:${barPct}%"></i></div>` : ''}
     ${sample ? `<div class="sampleBox hidden" id="sample-${id}">${sample}</div>` : ''}
     ${info ? `<div class="infoBox hidden" id="info-${id}">${info}</div>` : ''}
@@ -1430,12 +1520,12 @@ function modelSampleHtml(m) {
   const label = `<div class="sampleLabel">${idn
     ? 'Contoh ilustrasi — bukan hasil model ini, hanya gambaran jenis hasilnya.'
     : 'Illustrative sample — not output from this model, just the kind of result.'}</div>`;
-  const q = idn ? 'Jelaskan fotosintesis dalam satu kalimat.' : 'Explain photosynthesis in one sentence.';
+  const q = samplePrompt('chat');
   const a = idn ? 'Fotosintesis adalah cara tumbuhan mengubah cahaya matahari, air, dan CO₂ menjadi makanan dan oksigen.'
     : 'Photosynthesis is how plants turn sunlight, water, and CO₂ into food and oxygen.';
   if (cat === 'chat') return `${label}<div class="sampleChat"><p><b>${idn ? 'Kamu' : 'You'}:</b> ${q}</p><p><b>Agent:</b> ${a}</p></div>`;
   if (cat === 'tts') {
-    const sentence = SAMPLE_PHRASE;
+    const sentence = samplePrompt('tts');
     const bars = Array.from({ length: 28 }, (_, i) =>
       `<i style="height:${6 + Math.round(14 * Math.abs(Math.sin(i * 1.7 + hue)))}px"></i>`).join('');
     return `${label}<div class="sampleWave" aria-hidden="true">${bars}</div>
@@ -1447,29 +1537,33 @@ function modelSampleHtml(m) {
                : 'Play cannot run yet: this model voice engine is not bundled, even if downloaded. The Windows voices above have a working Play sample.')}</p>`;
   }
   if (cat === 't2i') return `${label}${sampleArt(hue)}
-    <p class="sampleText">${idn ? 'Prompt contoh: “gunung dan matahari terbit, gaya lukisan” → gambar seperti ilustrasi di atas.' : 'Sample prompt: “mountains at sunrise, painting style” → an image like the illustration above.'}</p>`;
+    <p class="sampleText">${idn ? 'Prompt sample: “' + esc(samplePrompt('t2i')) + '” → gambar seperti ilustrasi di atas.' : 'Sample prompt: “' + esc(samplePrompt('t2i')) + '” → an image like the illustration above.'}</p>`;
   if (cat === 'i2i') return `${label}<div class="samplePair">
       <figure>${sampleArt(hue, true)}<figcaption>${idn ? 'Sebelum' : 'Before'}</figcaption></figure>
       <span class="sampleArrow">→</span>
       <figure>${sampleArt(hue)}<figcaption>${idn ? 'Sesudah' : 'After'}</figcaption></figure></div>
-    <p class="sampleText">${idn ? 'Contoh edit: “buat jadi berwarna cerah saat matahari terbit”.' : 'Sample edit: “make it bright sunrise colors”.'}</p>`;
+    <p class="sampleText">${idn ? 'Prompt sample edit gaya/warna: “' + esc(samplePrompt('i2i')) + '”' : 'Sample style/color edit prompt: “' + esc(samplePrompt('i2i')) + '”'}</p>`;
   if (cat === 't2v') return `${label}<div class="samplePoster">${sampleArt(hue)}
       <span class="samplePlay">▶</span><span class="sampleDur">${idn ? 'contoh poster klip · 5 dtk' : 'sample clip poster · 5s'}</span></div>
-    <p class="sampleText">${idn ? 'Prompt contoh: “ombak pelan di pantai saat senja” → klip pendek.' : 'Sample prompt: “gentle waves on a beach at dusk” → a short clip.'}</p>`;
+    <p class="sampleText">${idn ? 'Prompt sample adegan: “' + esc(samplePrompt('t2v')) + '” → klip pendek.' : 'Sample scene prompt: “' + esc(samplePrompt('t2v')) + '” → a short clip.'}</p>`;
   if (cat === 'i2t') return `${label}${sampleArt(hue)}
+    <p class="sampleText">${idn ? 'Prompt sample: “' + esc(samplePrompt('i2t')) + '”' : 'Sample prompt: “' + esc(samplePrompt('i2t')) + '”'}</p>
     <p class="sampleText"><b>${idn ? 'Contoh hasil teks' : 'Sample text result'}:</b> ${idn
       ? '“Ilustrasi pegunungan dengan matahari terbit dan lembah hijau di bawahnya.”'
       : '“An illustration of mountains at sunrise with a green valley below.”'}</p>`;
   if (cat === 'v2t' && /whisper/i.test(m.id + ' ' + (m.techName || '')))
-    return `${label}<p class="sampleText"><b>${idn ? 'Contoh transkrip' : 'Sample transcript'}:</b> ${
+    return `${label}<p class="sampleText">${idn ? 'Prompt sample: “' + esc(samplePrompt('v2t')) + '”' : 'Sample prompt: “' + esc(samplePrompt('v2t')) + '”'}</p>
+      <p class="sampleText"><b>${idn ? 'Contoh transkrip' : 'Sample transcript'}:</b> ${
       idn ? '“[00:00] Halo semuanya, hari ini kita akan membahas…”' : '“[00:00] Hello everyone, today we will talk about…”'}</p>
       <p class="muted">${idn ? 'Mesin transkripsinya belum terpasang; Video to Text sekarang menjelaskan frame via vision.' : 'Its transcription engine is not bundled yet; Video to Text currently explains frames via vision.'}</p>`;
   if (cat === 'v2t') return `${label}<div class="sampleFrames">${sampleArt(hue)}${sampleArt((hue + 40) % 360)}${sampleArt((hue + 80) % 360)}</div>
+    <p class="sampleText">${idn ? 'Prompt sample: “' + esc(samplePrompt('v2t')) + '”' : 'Sample prompt: “' + esc(samplePrompt('v2t')) + '”'}</p>
     <p class="sampleText"><b>${idn ? 'Contoh hasil teks' : 'Sample text result'}:</b> ${idn
       ? '“Video memperlihatkan pegunungan saat matahari terbit, lalu kamera bergerak ke lembah.” Audio tidak ditranskripsi.'
       : '“The video shows mountains at sunrise, then the camera moves to the valley.” Audio is not transcribed.'}</p>`;
   if (cat === 'omni') return `${label}<div class="sampleChips">
       <span>Chat</span><span>${idn ? 'Baca gambar' : 'Read images'}</span><span>${idn ? 'Baca video (frame)' : 'Read video (frames)'}</span></div>
+    <p class="sampleText">${idn ? 'Prompt sample multimodal: “' + esc(samplePrompt('omni')) + '”' : 'Multimodal sample prompt: “' + esc(samplePrompt('omni')) + '”'}</p>
     <div class="sampleChat"><p><b>${idn ? 'Kamu' : 'You'}:</b> ${q}</p><p><b>Agent:</b> ${a}</p></div>
     ${sampleArt(hue)}
     <p class="sampleText">${idn
@@ -1498,8 +1592,8 @@ function chatCard(m, idn) {
     meta: `${fmtSize(m.size)} · RAM ${m.minRamGb} GB`,
     status: dlStatus(dst, dl, m.size, idn, isActive),
     barPct: dst ? Math.round(dst.done / m.size * 100) : undefined,
-    search: (m.name + ' chat ' + m.tier + ' ' + m.badge).toLowerCase(), cats: 'chat', tag: m.tier,
-    info: `${esc(m.badge)} — ${esc(m.note)}<br><small>${esc(m.file)}</small>`,
+    search: (m.name + ' chat ' + m.tier + ' ' + m.badge + ' ' + (m.techName || '')).toLowerCase(), cats: 'chat', tag: m.tier, tier: m.tier, section: 'chat',
+    info: `${esc(m.badge)} — ${esc(m.note)}<br><small>${esc(m.techName || m.file)}</small>`,
     sample: modelSampleHtml(m),
     buttons: dlButtons(m.id, dst, dl,
       `<button class="primary" data-dlact="use" data-id="${m.id}" ${isActive ? 'disabled' : ''}>${isActive ? t('active') : t('use')}</button>`, idn) });
@@ -1527,33 +1621,42 @@ function extraCard(m, idn, sectionCat) {
   const canPlay = ready && st.complete;
   const sampleBtn = m.category === 'tts'
     ? `<button data-dlact="ttssample" data-id="${m.id}" ${canPlay ? '' : 'disabled'}
-        title="${esc(canPlay ? (idn ? 'Generate langsung: “' + SAMPLE_PHRASE + '” dengan suara model ini' : 'Generate live: “' + SAMPLE_PHRASE + '” with this model voice')
+        title="${esc(canPlay ? (idn ? 'Generate langsung: “' + TTS_SAMPLE_PHRASE + '” dengan suara model ini' : 'Generate live: “' + TTS_SAMPLE_PHRASE + '” with this model voice')
           : !st.complete ? (idn ? 'Download modelnya dulu sampai lengkap, lalu Play meng-generate kalimat sample dengan suara model ini.' : 'Download the complete model first; Play then generates the sample sentence with this model voice.')
           : (idn ? 'Model sudah lengkap, tapi mesin suaranya belum terpasang — Play jujur nonaktif. Pakai Play sample Suara Windows di atas.' : 'Model is complete, but its voice engine is not bundled — Play stays honestly disabled. Use the Windows voice Play sample above.'))}">▶ ${idn ? 'Play sample' : 'Play sample'}</button>`
     : '';
+  // Mesin belum jalan: label tombol download-nya sendiri sudah memperingatkan
+  // (kliknya pun wajib konfirmasi dulu, lihat handler 'start').
+  const dlSuffix = ready ? '' : (idn ? ' (belum bisa dipakai)' : ' (cannot use yet)');
   const buttons = dst
     ? (dst.paused
-        ? `<button class="primary" data-dlact="start" data-id="${m.id}">${t('resume')}</button>`
+        ? `<button class="primary" data-dlact="start" data-id="${m.id}">${t('resume')}${dlSuffix}</button>`
         : `<button data-dlact="pause" data-id="${m.id}">${t('pause')}</button>`)
       + `<button data-dlact="cancel" data-id="${m.id}">${t('cancelDl')}</button>` + sampleBtn
     : st.complete
       ? useBtn + sampleBtn + `<button data-dlact="del" data-id="${m.id}">${t('del')}</button>`
       : st.anyPresent
-        ? `<button class="primary" data-dlact="start" data-id="${m.id}">${idn ? 'Download sisanya' : 'Download the rest'}</button>`
+        ? `<button class="primary" data-dlact="start" data-id="${m.id}">${idn ? 'Download sisanya' : 'Download the rest'}${dlSuffix}</button>`
           + sampleBtn + `<button data-dlact="del" data-id="${m.id}">${t('del')}</button>`
-        : `<button class="primary" data-dlact="start" data-id="${m.id}">${t('download')}</button>` + sampleBtn;
+        : `<button class="primary" data-dlact="start" data-id="${m.id}">${t('download')}${dlSuffix}</button>` + sampleBtn;
   const fileList = st.files.map(f =>
     `<br><small>${f.ok ? '✓' : '○'} ${esc(f.file)} · ${fmtSize(f.size)}</small>`).join('');
   return modelCard({ id: m.id, name: m.name,
     meta: `${fmtSize(total)} · RAM ${m.minRamGb} GB${st.fileCount > 1 ? ` · ${st.fileCount} file · ${idn ? 'satu paket' : 'one package'}` : ''}`,
     status,
     barPct: dst ? Math.round(dst.done / total * 100) : undefined,
-    search: (m.name + ' ' + (m.techName || '') + ' ' + m.category + ' ' + (m.also || []).join(' ') + ' ' + m.badge).toLowerCase(),
-    cats: [m.category, ...(m.also || [])].join(' '),
+    search: (m.name + ' ' + (m.techName || '') + ' ' + m.category + ' ' + (m.also || []).join(' ') + ' ' + m.badge + ' ' + (m.tier || '')).toLowerCase(),
+    cats: [m.category, ...(m.also || [])].join(' '), tag: m.tier, tier: m.tier, section: sectionCat || m.category,
     info: `${esc(m.badge)} — ${esc(idn ? m.note : (m.noteEn || m.note))}<br>${esc(idn ? m.engine : (m.engineEn || m.engine))}`
       + (m.techName ? `<br><small>${esc(m.techName)}</small>` : '') + fileList
       + `<br>${idn ? 'Lisensi' : 'License'}: ${esc(m.license)}`,
     sample: modelSampleHtml(sectionCat ? { ...m, category: sectionCat } : m),
+    // Peringatan TERLIHAT di kartu TTS mesin-mati (bukan cuma tooltip/info
+    // terlipat): Play nonaktif itu disengaja, bukan bug download.
+    warn: m.category === 'tts' && !ready
+      ? (idn ? '⚠ Belum bisa dipakai di v1.8.5 — mesin suara (ONNX + fonemizer) belum terpasang, jadi Play sample nonaktif walau sudah didownload. Yang jalan: Suara perangkat di atas / Cloud.'
+             : '⚠ Cannot be used in v1.8.5 yet — the voice engine (ONNX + phonemizer) is not bundled, so Play sample stays disabled even when downloaded. What works: device voices above / Cloud.')
+      : '',
     buttons });
 }
 // Pengaturan ringkas per kategori (cloud/suara yang jalan sekarang).
@@ -1579,13 +1682,13 @@ function catSettingsHtml(cat, idn) {
     ${field(idn ? 'JSON tambahan provider video (opsional)' : 'Extra video provider JSON (optional)', `<input id="catFalExtra-${cat}" placeholder='{"negative_prompt":"blur"}' value="${esc(S.settings.strings.media_fal_extra || '')}">`)}
     ${cost}<div class="row">${useMode}${gallery}</div>`;
   if (cat === 'tts') return ttsAvailable() ? `
-    ${field(idn ? 'Suara Windows (jalan sekarang) — nama manusiawi, Putar sample tiap suara' : 'Windows voices (work now) — human names, Play sample per voice', `<div id="ttsVoice-${cat}"></div>`)}
+    <div class="field"><div id="ttsVoice-${cat}"></div></div>
     ${field(idn ? 'Kecepatan' : 'Speed', `<div class="row"><input type="range" id="ttsRate-${cat}" min="0.5" max="2" step="0.1" style="flex:1" value="${esc(S.settings.strings.tts_rate || '1')}"><span id="ttsRateVal-${cat}" style="width:52px">${esc(S.settings.strings.tts_rate || '1')}x</span></div>`)}
     <div class="row"><button id="ttsTest-${cat}">${idn ? 'Tes suara' : 'Test voice'}</button><button id="ttsStop-${cat}">${idn ? 'Berhenti' : 'Stop'}</button>${useMode}</div>
     ${(() => { const cp = providers().find(x => x.id === catCloudId('tts'));
       return cp ? `<div class="row"><div style="flex:1">${field((idn ? 'Model TTS Cloud · ' : 'Cloud TTS model · ') + cp.name, `<input id="ttsCloudModel-${cat}" value="${esc(ttsModelVal(cp))}">`)}</div>
     <div style="flex:1">${field(idn ? 'Suara Cloud (voice/voice ID)' : 'Cloud voice (voice/voice ID)', `<input id="ttsCloudVoice-${cat}" value="${esc(ttsVoiceVal(cp))}">`)}</div></div>
-    <p class="muted">${esc(provPreset(cp)?.[idn ? 'note' : 'noteEn'] || '')} ${idn ? 'Sample Cloud di pemilih Cloud meng-generate persis “' + SAMPLE_PHRASE + '” setelah konfirmasi kuota/biaya.' : 'The Cloud Sample in the picker generates exactly “' + SAMPLE_PHRASE + '” after cost/quota confirmation.'}</p>`
+    <p class="muted">${esc(provPreset(cp)?.[idn ? 'note' : 'noteEn'] || '')} ${idn ? 'Sample Text to Speech Cloud di pemilih Cloud mengucapkan persis “' + TTS_SAMPLE_PHRASE + '” setelah konfirmasi kuota/biaya (sample kategori lain beda, sesuai kemampuannya).' : 'The Cloud Text to Speech Sample in the picker speaks exactly “' + TTS_SAMPLE_PHRASE + '” after cost/quota confirmation (other categories have their own samples).'}</p>`
       : `<p class="muted">${idn ? 'Belum ada provider TTS Cloud — tambah preset ElevenLabs/OpenAI/Gemini/Hugging Face di menu Provider.' : 'No Cloud TTS provider yet — add an ElevenLabs/OpenAI/Gemini/Hugging Face preset in Provider.'}</p>`; })()}`
     : `<p class="statusErr">${idn ? 'Text to Speech tidak tersedia di perangkat ini.' : 'Text to Speech is not available on this device.'}</p>`;
   if (cat === 'i2t') {
@@ -1622,24 +1725,40 @@ function renderModels() {
     const dlCount = entries.filter(m => packageState(m).complete).length + extra;
     const totalCount = entries.length + extra;
     let cards = '';
+    const sorted = [...entries].sort((a, b) => tierRank(a) - tierRank(b));
     if (cat === 'chat') {
       // Langsung daftar model (urut Ringan -> Uncensored), tanpa lipatan
-      // subkategori; tier/Impor cukup label kecil di kartu.
-      const tierRank = m => { const i = CHAT_TIER_ORDER.indexOf(m.tier); return i < 0 ? CHAT_TIER_ORDER.length : i; };
-      cards = [...entries].sort((a, b) => tierRank(a) - tierRank(b)).map(m => chatCard(m, idn)).join('');
+      // subkategori; tingkat/Impor cukup label kecil di kartu.
+      cards = sorted.map(m => chatCard(m, idn)).join('');
       if (imported.length) cards += imported.map(d => {
         const isActive = catSource('chat') === 'local' && catLocalFile('chat') === d.file;
         return modelCard({ id: 'imp-' + d.file, name: d.name, meta: fmtSize(d.size),
           status: isActive ? t('active') : t('downloaded'), tag: idn ? 'Impor' : 'Imported',
-          search: (d.name + ' chat impor import').toLowerCase(), cats: 'chat', info: '',
+          search: (d.name + ' chat impor import').toLowerCase(), cats: 'chat', tier: 'Impor', section: 'chat', info: '',
           sample: modelSampleHtml({ id: d.file, name: d.name, category: 'chat' }),
           buttons: `<button class="primary" data-dlact="usefile" data-file="${esc(d.file)}" ${isActive ? 'disabled' : ''}>${isActive ? t('active') : t('use')}</button>
             <button data-dlact="delfile" data-file="${esc(d.file)}">${t('del')}</button>` });
       }).join('');
     } else {
-      cards = entries.map(m => extraCard(m, idn, cat)).join('')
+      cards = sorted.map(m => extraCard(m, idn, cat)).join('')
         || `<p class="muted">${idn ? 'Belum ada model offline untuk kategori ini.' : 'No offline model for this category yet.'}</p>`;
     }
+    // TTS: katalog unduhan Piper/Kokoro BUKAN pilihan utama — mesinnya belum
+    // jalan, jadi ditaruh paling bawah, terlipat default, dengan banner
+    // peringatan yang terlihat sebelum kartu/tombol Download mana pun.
+    // Di atasnya yang berfungsi: pemilih Cloud/Local (Local = suara
+    // perangkat) + daftar suara perangkat ringkas. Katalognya tetap
+    // 10 model bertingkat; yang sudah terdownload tetap bisa dihapus.
+    const tierCards = cat !== 'tts' ? tierChipsHtml(cat, entries, idn) + cards
+      : `<div class="ttsDl">
+          <button class="ttsDlHead" data-ttsdl-toggle="1" aria-expanded="${ttsDownloadsOpen}">
+            <span>${idn ? 'Model suara unduhan (Piper/Kokoro) — belum bisa dipakai di v1.8.5' : 'Downloadable voice models (Piper/Kokoro) — cannot be used in v1.8.5 yet'} · ${entries.length} model</span>
+            <span style="flex:1"></span><span class="ttsDlChevron ${ttsDownloadsOpen ? 'open' : ''}" aria-hidden="true">▾</span></button>
+          <p class="modelWarn">${idn
+            ? '⚠ Jangan download kalau mau langsung pakai: mesin suara model-model ini (ONNX + fonemizer) belum terpasang di v1.8.5, jadi walau download selesai, modelnya belum bisa dipilih dan Play sample-nya nonaktif. Yang jalan sekarang: Suara perangkat (Local) di atas atau Text to Speech Cloud. Download di sini hanya untuk persiapan, dan akan diminta konfirmasi dulu.'
+            : '⚠ Do not download these if you want to use them right away: their voice engine (ONNX + phonemizer) is not bundled in v1.8.5, so even after downloading they cannot be selected and Play sample stays disabled. What works now: device voices (Local) above or Cloud Text to Speech. Downloading here is only for later, and asks for confirmation first.'}</p>
+          <div id="ttsDlBody" class="${ttsDownloadsOpen ? '' : 'hidden'}">${tierChipsHtml(cat, entries, idn)}${cards}</div>
+        </div>`;
     return `<div class="catSection" data-catsection="${cat}">
       <button class="catHead" data-cathead="${cat}" aria-expanded="${openCats.has(cat)}">
         <span class="catIcon" aria-hidden="true">${MODEL_CAT_ICONS[cat] || ''}</span>
@@ -1648,7 +1767,7 @@ function renderModels() {
         <span style="flex:1"></span>
         <span class="catChevron ${openCats.has(cat) ? 'open' : ''}" aria-hidden="true">▾</span></button>
       <div id="catbody-${cat}" class="catBody ${openCats.has(cat) ? '' : 'hidden'}">
-        ${CAT_KEYS.includes(cat) ? srcPickHtml(cat, true) : ''}${catSettingsHtml(cat, idn)}${cards}</div></div>`;
+        ${CAT_KEYS.includes(cat) ? srcPickHtml(cat, true) : ''}${catSettingsHtml(cat, idn)}${tierCards}</div></div>`;
   }).join('');
   openPanelHtml(t('models'), `
     <input id="catalogSearch" placeholder="${idn ? 'Cari model…' : 'Search models…'}" value="${esc(modelQuery)}">
@@ -1663,23 +1782,47 @@ function renderModels() {
     b.setAttribute('aria-expanded', String(open));
     b.querySelector('.catChevron').classList.toggle('open', open);
   });
+  // Lipat/buka katalog unduhan TTS tanpa render ulang.
+  document.querySelectorAll('[data-ttsdl-toggle]').forEach(b => b.onclick = () => {
+    ttsDownloadsOpen = !ttsDownloadsOpen;
+    const bodyEl = $('ttsDlBody'); if (bodyEl) bodyEl.classList.toggle('hidden', !ttsDownloadsOpen);
+    b.setAttribute('aria-expanded', String(ttsDownloadsOpen));
+    const chev = b.querySelector('.ttsDlChevron'); if (chev) chev.classList.toggle('open', ttsDownloadsOpen);
+  });
   document.querySelectorAll('[data-info]').forEach(b => b.onclick = () => $('info-' + b.dataset.info).classList.toggle('hidden'));
   document.querySelectorAll('[data-sample]').forEach(b => b.onclick = () => {
     const box = $('sample-' + b.dataset.sample); if (box) box.classList.toggle('hidden'); });
   const applyFilter = () => {
     const q = modelQuery.trim().toLowerCase();
-    const cards = [...document.querySelectorAll('[data-search]')];
-    cards.forEach(c => { c.style.display = !q || c.dataset.search.includes(q) ? '' : 'none'; });
-    const visible = c => c.style.display !== 'none';
+    const anyByCat = {};
+    document.querySelectorAll('[data-search]').forEach(c => {
+      const tier = tierFilter[c.dataset.section] || '';
+      const show = (!q || c.dataset.search.includes(q)) && (!tier || c.dataset.tier === tier);
+      c.style.display = show ? '' : 'none';
+      if (show) anyByCat[c.dataset.section] = true;
+    });
     document.querySelectorAll('[data-catsection]').forEach(sec => {
-      const cat = sec.dataset.catsection;
-      const any = cards.some(c => visible(c) && (c.dataset.cats || '').split(' ').includes(cat));
+      const cat = sec.dataset.catsection, any = !!anyByCat[cat];
       sec.style.display = !q || any ? '' : 'none';
       $('catbody-' + cat).classList.toggle('hidden', q ? !any : !openCats.has(cat));
     });
+    // Hasil cari model suara unduhan harus terlihat: buka lipatannya selama
+    // pencarian cocok; tanpa pencarian kembali ke pilihan lipatan user.
+    const dlBody = $('ttsDlBody');
+    if (dlBody) dlBody.classList.toggle('hidden', q ? !anyByCat.tts : !ttsDownloadsOpen);
   };
+  document.querySelectorAll('[data-tierfilter]').forEach(b => b.onclick = () => {
+    const [cat, tier] = b.dataset.tierfilter.split('|');
+    tierFilter[cat] = tier;
+    document.querySelectorAll('[data-tierfilter]').forEach(x => {
+      if (!x.dataset.tierfilter.startsWith(cat + '|')) return;
+      const on = x.dataset.tierfilter === cat + '|' + tier;
+      x.classList.toggle('on', on); x.setAttribute('aria-pressed', String(on));
+    });
+    applyFilter();
+  });
   $('catalogSearch').oninput = () => { modelQuery = $('catalogSearch').value; applyFilter(); };
-  if (modelQuery) applyFilter();
+  applyFilter();
   const refresh = async () => { S = await window.mz.getState(); dlState = S.partials || {}; renderAll(); openPanel('models'); };
   document.querySelectorAll('[data-dlact]').forEach(b => b.onclick = async () => {
     const m = [...S.catalog, ...(S.extraCatalog || [])].find(x => x.id === b.dataset.id);
@@ -1696,9 +1839,9 @@ function renderModels() {
       // Hanya jalan bila mesinnya benar-benar ada; selain itu tombol mati.
       if (entryEngineReady(m) && packageState(m).complete) {
         // Generate langsung dengan suara model ini, bukan file statis.
-        $('status').textContent = (idn ? 'Sample ' : 'Sample ') + m.name + ': “' + SAMPLE_PHRASE + '”';
+        $('status').textContent = (idn ? 'Sample ' : 'Sample ') + m.name + ': “' + TTS_SAMPLE_PHRASE + '”';
         try {
-          const r = await window.mz.ttsFile({ text: SAMPLE_PHRASE, source: 'local', category: 'tts',
+          const r = await window.mz.ttsFile({ text: TTS_SAMPLE_PHRASE, source: 'local', category: 'tts',
             localModel: m.file, rate: S.settings.strings.tts_rate || '1', lang: idn ? 'id-ID' : 'en-US' });
           if (r.dataUrl) { mediaPreview[r.file] = r.dataUrl; new Audio(r.dataUrl).play(); }
           S.media = r.media;
@@ -1710,6 +1853,25 @@ function renderModels() {
       const free = (S.storage || {}).freeSize || 0;
       const pkgSize = entrySize(m);
       const missingBytes = packageState(m).files.filter(f => !f.ok).reduce((a, f) => a + f.size, 0);
+      // PERINGATAN SEBELUM download model yang mesinnya belum jalan (Piper/
+      // Kokoro, Whisper, SD, Wan): download selesai pun belum bisa dipakai,
+      // jadi user harus menyetujui itu secara eksplisit dulu — bukan baru
+      // tahu setelah file-nya turun dan Play-nya nonaktif.
+      if (!entryEngineReady(m) && !await askConfirm(idn
+        ? `⚠ ${m.name} (${fmtSize(missingBytes)}) BELUM BISA DIPAKAI di v1.8.5.\n\n`
+          + 'Mesin Local model ini belum terpasang, jadi setelah download selesai pun modelnya belum bisa dipilih'
+          + (m.category === 'tts' ? ' dan Play sample-nya tetap nonaktif' : '') + '.\n\n'
+          + (m.category === 'tts'
+            ? 'Yang jalan sekarang: Suara perangkat (Local) atau Text to Speech Cloud.\n\n'
+            : 'Pakai jalur Cloud di pemilih model untuk sekarang.\n\n')
+          + 'Tetap download hanya untuk persiapan nanti?'
+        : `⚠ ${m.name} (${fmtSize(missingBytes)}) CANNOT BE USED in v1.8.5 yet.\n\n`
+          + 'Its Local engine is not bundled, so even after the download finishes it cannot be selected'
+          + (m.category === 'tts' ? ' and its Play sample stays disabled' : '') + '.\n\n'
+          + (m.category === 'tts'
+            ? 'What works now: device voices (Local) or Cloud Text to Speech.\n\n'
+            : 'Use the Cloud path in the model picker for now.\n\n')
+          + 'Download anyway, only to prepare for later?')) return;
       if (free && free < missingBytes * 1.05) { $('catStat').className = 'statusErr';
         $('catStat').textContent = (idn ? 'Ruang disk tidak cukup untuk ' : 'Not enough disk space for ') + m.name + '.'; return; }
       if (S.totalRamGb && S.totalRamGb < m.minRamGb && !await askConfirm(idn
@@ -1777,7 +1939,7 @@ function renderModels() {
     fillTtsVoices($('ttsVoice-tts'));
     $('ttsRate-tts').oninput = () => { $('ttsRateVal-tts').textContent = $('ttsRate-tts').value + 'x'; };
     $('ttsRate-tts').onchange = () => { S.settings.strings.tts_rate = $('ttsRate-tts').value; persistSettings(); renderComposerMode(); };
-    $('ttsTest-tts').onclick = () => speakText(SAMPLE_PHRASE);
+    $('ttsTest-tts').onclick = () => speakText(TTS_SAMPLE_PHRASE);
     $('ttsStop-tts').onclick = stopSpeak;
     if ($('ttsCloudModel-tts')) $('ttsCloudModel-tts').onchange = () => {
       const cp = providers().find(x => x.id === catCloudId('tts'));
@@ -1829,6 +1991,39 @@ function ensurePresetProv(legacyIdx, model, activateChat = true) {
   if (activateChat) setActiveProv(p.id); else { persistSettings(); renderAll(); }
   return p;
 }
+// Chip kategori ringkas (konsisten Android): Chat · TTS · Video · Gambar ·
+// Edit gambar · Vision (Image/Video to Text digabung satu chip Vision).
+const CAP_CHIP = { chat: ['Chat', 'Chat'], tts: ['TTS', 'TTS'], t2v: ['Video', 'Video'],
+  t2i: ['Gambar', 'Image'], i2i: ['Edit gambar', 'Edit image'],
+  i2t: ['Vision', 'Vision'], v2t: ['Vision', 'Vision'] };
+function capsChips(caps) {
+  const seen = [];
+  for (const c of caps || []) {
+    const label = (CAP_CHIP[c] || [c, c])[lang === 'id' ? 0 : 1];
+    if (!seen.includes(label)) seen.push(label);
+  }
+  return `<span class="capsChips">${seen.map(l => `<span class="capChip">${esc(l)}</span>`).join('')}</span>`;
+}
+// Grup preset Tambah provider per kategori (ikon sama dengan composer):
+// preset tampil di tiap grup yang memang mampu ia layani.
+const PROV_GROUPS = [
+  { key: 'chat', label: ['Chat', 'Chat'], icon: 'chat', match: caps => caps.includes('chat') },
+  { key: 'tts', label: ['TTS', 'TTS'], icon: 'tts', match: caps => caps.includes('tts') },
+  { key: 'video', label: ['Video', 'Video'], icon: 't2v', match: caps => caps.includes('t2v') },
+  { key: 'gambar', label: ['Gambar', 'Image'], icon: 't2i', match: caps => caps.includes('t2i') || caps.includes('i2i') },
+  { key: 'vision', label: ['Vision', 'Vision'], icon: 'i2t', match: caps => caps.includes('i2t') || caps.includes('v2t') },
+];
+// Kategori Sample utama provider ini (prompt sample-nya sesuai kategori itu;
+// frasa sapaan hanya untuk TTS). Media: value = id provider media (= kind).
+function provSampleTarget(p) {
+  const kind = provKind(p), caps = provCaps(p);
+  const byKind = { elevenlabs: 'tts', fal: 't2v', stability: 't2i',
+    pollinations: 't2v', replicate: 't2v', huggingface: 't2v' };
+  const cat = byKind[kind] && caps.includes(byKind[kind]) ? byKind[kind]
+    : caps.includes('chat') ? 'chat' : caps[0];
+  if (!cat) return null;
+  return { cat, value: (cat === 't2i' || cat === 'i2i' || cat === 't2v') ? kind : p.id };
+}
 function renderProviders() {
   const idn = lang === 'id';
   const list = providers(), act = activeProv();
@@ -1838,23 +2033,24 @@ function renderProviders() {
   const imgShared = providers().find(p => p.secret === imgP?.secret);
   const vidShared = providers().find(p => p.secret === vidP?.secret)
     || (imgP?.secret === vidP?.secret ? { name: mediaProvName(imgP) } : null);
-  const capsLabel = p => provCaps(p).map(c => catName(c)).join(' · ');
   const noteOf = x => x?.[idn ? 'note' : 'noteEn'] || x?.note || '';
   const d = provDraft; // isian form edit yang belum disimpan (anti hilang saat render ulang)
   const keyInput = (inputId, secret, label) => field(label + (S.hasKeys[secret] ? ` <span class="savedBadge">${idn ? 'tersimpan' : 'saved'}</span>` : ''),
     `<input id="${inputId}" type="password" autocomplete="off" placeholder="${S.hasKeys[secret] ? '••••••••' : 'API key'}">`);
+  // Form ringkas: nama + Base URL + kategori sudah terisi dari preset,
+  // user tinggal API key + model (nama/Base URL tetap bisa diedit).
   const editForm = p => `<div class="provEdit">
-    ${field(idn ? 'Nama' : 'Name', `<input id="provName" value="${esc(d.name ?? p.name)}">`)}
-    ${field('Base URL', `<input id="provBase" placeholder="https://…/v1" value="${esc(d.base ?? p.base)}">`)}
+    <div class="row" style="margin-bottom:10px">${capsChips(provCaps(p))}
+      <span class="muted">${idn ? 'kategori otomatis dari preset' : 'categories auto-filled from the preset'}</span></div>
     ${keyInput('provKey', p.secret, 'API key')}
     <div class="keyRow"><label class="checkRow"><input type="checkbox" id="provShowKey"> ${idn ? 'Tampilkan' : 'Show'}</label>
       ${S.hasKeys[p.secret] ? `<button id="provDelKey" class="quietBtn">${idn ? 'Hapus key' : 'Delete key'}</button>` : ''}</div>
-    ${field(idn ? 'Model default' : 'Default model', `<input id="provModel" value="${esc(d.model ?? p.model)}">`)}
-    <p class="muted">${idn ? 'Mampu:' : 'Can do:'} ${esc(capsLabel(p))}. ${esc(noteOf(provPreset(p)))}
-      ${idn ? 'Nama bebas diganti; kemampuan mengikuti preset. API key milikmu, tersimpan aman, tidak ikut backup.'
-            : 'Rename freely; capabilities follow the preset. Your API key is stored safely and never included in backups.'}</p>
+    ${field(idn ? 'Model' : 'Model', `<input id="provModel" value="${esc(d.model ?? p.model)}">`)}
+    <div class="row"><div style="flex:1">${field(idn ? 'Nama' : 'Name', `<input id="provName" value="${esc(d.name ?? p.name)}">`)}</div>
+      <div style="flex:2">${field('Base URL', `<input id="provBase" placeholder="https://…/v1" value="${esc(d.base ?? p.base)}">`)}</div></div>
+    <p class="muted">${esc(noteOf(provPreset(p)))} ${idn ? 'Key milikmu, tidak ikut backup.' : 'Your key, never in backups.'}</p>
     ${['fal','stability','replicate','pollinations'].includes(provKind(p))
-      ? `<p class="muted">${idn ? 'Provider media ini tidak punya daftar model yang bisa diambil di aplikasi — model/endpoint diisi manual (bagian Gambar & Video / Kelola Model).' : 'This media provider has no model list the app can fetch — set the model/endpoint manually (Image & Video / Manage Models).'}</p>`
+      ? `<p class="muted">${idn ? 'Model/endpoint diisi manual.' : 'Set the model/endpoint manually.'}</p>`
       : `<div class="row"><button id="provFetch">${idn ? 'Ambil daftar model' : 'Fetch models'}</button>
       <button id="provTest">${idn ? 'Tes koneksi' : 'Test connection'}</button></div>`}
     <div id="modelList"></div>
@@ -1864,24 +2060,44 @@ function renderProviders() {
   </div>`;
   const rows = list.map(p => {
     const isAct = catSource('chat') === 'cloud' && p.id === catCloudId('chat');
+    const smp = provSampleTarget(p);
     return `<div class="provRow ${isAct ? 'on' : ''}">
+      <span class="provInitial" aria-hidden="true">${esc((p.name || '?').trim().charAt(0).toUpperCase())}</span>
       <div class="provMain"><b>${esc(p.name)}</b>${isAct ? ` <span class="savedBadge">${t('active')}</span>` : ''}
-        <small>${esc(p.model || '—')}${S.hasKeys[p.secret] ? ' · key ✓' : ''} · ${esc(capsLabel(p))}</small></div>
+        ${S.hasKeys[p.secret] ? '<span class="savedBadge">key ✓</span>' : `<span class="srcBadge warn">${idn ? 'key belum ada' : 'no key'}</span>`}
+        <small>${esc(p.model || '—')}</small>${capsChips(provCaps(p))}</div>
+      ${smp ? `<button data-provsample="${smp.cat}|${esc(smp.value)}"
+        title="${esc(idn ? 'Sample ' + catName(smp.cat) + ': “' + samplePrompt(smp.cat) + '” (konfirmasi biaya/kuota dulu)'
+                         : catName(smp.cat) + ' sample: “' + samplePrompt(smp.cat) + '” (cost/quota confirmation first)')}">▶ Sample</button>` : ''}
       ${provCaps(p).includes('chat') ? `<button data-provuse="${p.id}" ${isAct ? 'disabled' : ''}>${t('use')}</button>` : ''}
-      <button data-provedit="${p.id}">${idn ? 'Edit' : 'Edit'}</button>
+      <button data-provedit="${p.id}">Edit</button>
       <button data-provdel="${p.id}">${t('del')}</button>
     </div>${provEditId === p.id ? editForm(p) : ''}`;
   }).join('');
+  // Pilihan preset berkelompok per kategori: ikon grup + nama ringkas.
+  const presetPicker = `<div id="provPresetPicker" class="${provAddOpen || !list.length ? '' : 'hidden'}">
+    ${PROV_GROUPS.map(g => {
+      const items = (S.providerPresets || []).map((p, i) => ({ p, i }))
+        .filter(({ p }) => g.match(p.caps || []));
+      if (!items.length) return '';
+      const icon = (COMPOSER_MODES.find(m => m.key === g.icon) || {}).icon || '';
+      return `<div class="presetGroup" data-presetgroup="${g.key}">
+        <div class="presetGroupHead"><span class="presetGroupIcon" aria-hidden="true">${icon}</span>${esc(g.label[idn ? 0 : 1])}</div>
+        <div class="presetBtns">${items.map(({ p, i }) =>
+          `<button data-addpreset="${i}" title="${esc(noteOf(p))}"><span class="provInitial" aria-hidden="true">${esc(p.name.charAt(0))}</span>${esc(p.name)}</button>`).join('')}</div>
+      </div>`;
+    }).join('')}
+  </div>`;
   const extraHead = (key, title) => `<button class="catHead" data-provextra="${key}" aria-expanded="${provExtra[key]}">
     <span>${title}</span><span style="flex:1"></span><span class="catChevron ${provExtra[key] ? 'open' : ''}" id="provChev-${key}">▾</span></button>`;
   const langBtn = (v, n) => `<button data-uilang="${v}" class="${(S.settings.strings.ui_language || 'auto') === v ? 'on' : ''}">${n}</button>`;
   openPanelHtml(t('settings'), `
     <p class="muted" style="margin-top:0">${idn
-      ? 'Preset sesuai kemampuan tiap kategori; pemilih Cloud per kategori hanya menampilkan yang mampu. Nama bebas, API key milikmu sendiri (tidak ikut backup). Kuota/free tier terbatas dan bisa berbayar — tidak ada yang gratis tanpa batas; catatan tiap preset ada di form Edit.'
-      : 'Presets match each category; the Cloud picker per category only shows capable providers. Rename freely; your own API key (never in backups). Quotas/free tiers are limited and may cost money — nothing is unlimited free; see each preset note in Edit.'}</p>
-    <div class="presetChips"><span class="muted">${idn ? 'Tambah' : 'Add'}:</span>
-      ${(S.providerPresets || []).map((p, i) => `<button data-addpreset="${i}" title="${esc(noteOf(p))}">+ ${esc(p.name)}</button>`).join('')}</div>
-    ${rows || `<p class="muted">${idn ? 'Belum ada provider — tambah dari preset di atas.' : 'No provider yet — add one from the presets above.'}</p>`}
+      ? 'Pilih preset — nama, Base URL, dan kategori terisi otomatis; tinggal API key + model. Kuota terbatas/bisa berbayar, bukan gratis tanpa batas.'
+      : 'Pick a preset — name, Base URL, and categories auto-fill; just add your API key + model. Quotas are limited/may cost money, not unlimited free.'}</p>
+    <button class="primary provAddBtn" data-provadd="1" aria-expanded="${provAddOpen || !list.length}">+ ${idn ? 'Tambah provider' : 'Add provider'} <span aria-hidden="true">${provAddOpen || !list.length ? '▴' : '▾'}</span></button>
+    ${presetPicker}
+    ${rows || `<p class="muted">${idn ? 'Belum ada provider — pilih preset di atas.' : 'No provider yet — pick a preset above.'}</p>`}
     <div class="catSection">${extraHead('media', idn ? 'Gambar & Video' : 'Image & Video')}
       <div id="provExtra-media" class="catBody ${provExtra.media ? '' : 'hidden'}">
         ${field(idn ? 'Provider gambar' : 'Image provider', `<select id="mediaImgProvider">${(S.imageProviders || []).map(p =>
@@ -1915,6 +2131,16 @@ function renderProviders() {
   const stashDraft = () => {
     if ($('provName')) provDraft = { name: $('provName').value, base: $('provBase').value, model: $('provModel').value };
   };
+  document.querySelectorAll('[data-provadd]').forEach(b => b.onclick = () => {
+    provAddOpen = !provAddOpen;
+    const picker = $('provPresetPicker');
+    if (picker) picker.classList.toggle('hidden', !provAddOpen && !!list.length);
+    b.setAttribute('aria-expanded', String(provAddOpen || !list.length));
+  });
+  document.querySelectorAll('[data-provsample]').forEach(b => b.onclick = () => {
+    const [cat, ...rest] = b.dataset.provsample.split('|');
+    sampleCloud(cat, rest.join('|'));
+  });
   document.querySelectorAll('[data-addpreset]').forEach(b => b.onclick = () => {
     stashDraft();
     const preset = S.providerPresets[+b.dataset.addpreset];
@@ -1922,9 +2148,11 @@ function renderProviders() {
     let p = preset.kind === 'custom' ? null
       : providers().find(x => provKind(x) === preset.kind
           || (preset.secret && x.secret === preset.secret));
+    const existed = !!p;
     if (!p) {
       const id = newProvId();
       const sameName = providers().filter(x => x.name === preset.name).length;
+      // Nama + Base URL + kategori (caps) + model bawaan terisi otomatis.
       p = { id, name: sameName ? preset.name + ' ' + (sameName + 1) : preset.name,
         base: preset.base, model: preset.model, kind: preset.kind, caps: preset.caps,
         secret: preset.secret || (preset.legacy >= 0 ? 'apikey_' + preset.legacy : 'provkey_' + id) };
@@ -1932,7 +2160,12 @@ function renderProviders() {
       if (!act && (preset.caps || []).includes('chat')) S.settings.strings.active_provider = p.id;
       persistSettings(); renderAll();
     }
+    provAddOpen = false;
     provEditId = p.id; provDraft = {}; openPanel('settings');
+    $('status').textContent = existed
+      ? (idn ? p.name + ' sudah ada — edit API key/model-nya di sini.' : p.name + ' already exists — edit its API key/model here.')
+      : (idn ? 'Preset ' + p.name + ' terisi — tinggal API key + model.' : p.name + ' preset filled in — just add your API key + model.');
+    const keyEl = $('provKey'); if (keyEl && !S.hasKeys[p.secret]) keyEl.focus();
   });
   document.querySelectorAll('[data-provuse]').forEach(b => b.onclick = () => {
     stashDraft(); setActiveProv(b.dataset.provuse); openPanel('settings');
