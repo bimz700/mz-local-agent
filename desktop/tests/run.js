@@ -22,3 +22,25 @@ const zip2 = new AdmZip(zip.toBuffer());
 assert.strictEqual(zip2.getEntries()[0].entryName, 'manifest.json');
 assert.strictEqual(JSON.parse(zip2.getEntries()[0].getData().toString()).format, 'mz-local-agent-backup');
 console.log('tests ok:', CATALOG.length, 'model katalog, backup manifest, edit protocol, zip roundtrip');
+
+// v1.7.0: Kelola Model + Pengaturan Provider lengkap harus ada di renderer/main
+const fs = require('fs');
+const appJs = fs.readFileSync(__dirname + '/../renderer/app.js', 'utf8');
+const mainJs = fs.readFileSync(__dirname + '/../src/main.js', 'utf8');
+for (const needle of ['Kelola Model','Ambil daftar model','Tes koneksi','Tampilkan API key','System prompt','Temperature (0–2','Simpan pengaturan','Buka Backup','Lihat Credit','Impor file GGUF','Buka folder model'])
+  assert(appJs.includes(needle), 'renderer kehilangan: ' + needle);
+for (const needle of ['test-provider','import-gguf','open-models-folder','partialDownloads','modelsStorage'])
+  assert(mainJs.includes(needle), 'main kehilangan: ' + needle);
+assert.strictEqual(require('../package.json').version, '1.7.0');
+console.log('tests ok: panel Kelola Model + Pengaturan Provider v1.7.0');
+
+for (const needle of ['Galeri hasil media','Konfirmasi biaya sebelum generate','Pilih gambar sumber','Hapus sumber','Rasio gambar','Endpoint model video fal','JSON tambahan fal','Simpan ke Galeri','Putar video'])
+  assert(appJs.includes(needle), 'media kehilangan: ' + needle);
+assert(!appJs.includes('Gambar — OpenRouter'), 'judul harus cukup Gambar');
+for (const needle of ['listMedia','save-media-as','share-media','play-media','image_config','aspect_ratio'])
+  assert(mainJs.includes(needle), 'main media kehilangan: ' + needle);
+console.log('tests ok: panel Media ala Android');
+
+for (const needle of ['convMenu','msgMenu','Ganti nama','Hapus percakapan','Salin pesan','Hapus pesan','⋯'])
+  assert(appJs.includes(needle), 'menu titik tiga kehilangan: ' + needle);
+console.log('tests ok: menu titik tiga percakapan & pesan');
