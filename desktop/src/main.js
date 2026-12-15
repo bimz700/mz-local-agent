@@ -1,0 +1,482 @@
+// Mz Local Agent Desktop — main process (Electron).
+// Dibuat oleh Bima Aldyansyah bersama Muse (Meta AI). Lisensi MIT.
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Notification, Menu } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const https = require('https');
+const http = require('http');
+const { spawn } = require('child_process');
+const CATALOG = require('./catalog');
+
+const PRESETS = [
+  { name: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', key: true },
+  { name: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', key: true },
+  { name: 'Groq', base: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', key: true },
+  { name: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', key: true },
+  { name: 'Together AI', base: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', key: true },
+  { name: 'Ollama (LAN PC)', base: 'http://192.168.1.10:11434/v1', model: 'llama3.2', key: false },
+  { name: 'LM Studio (LAN PC)', base: 'http://192.168.1.10:1234/v1', model: '', key: false },
+  { name: 'Custom', base: '', model: '', key: false },
+];
+// Whitelist pengaturan yang ikut backup — persis Android v1.6.
+const SET_STR = ['system','temperature','local_model','agent_mode','agent_tasks','media_image_model','media_fal_endpoint','conv_active_id','ui_language',
+  ...Array.from({length:8},(_,i)=>'base_'+i), ...Array.from({length:8},(_,i)=>'model_'+i)];
+const SET_INT = ['mode','preset','local_answer_length'];
+const SET_BOOL = ['dl_wifi_only','agent_battery_override','media_cost_confirm'];
+
+let win = null;
+const dataDir = () => app.getPath('userData');
+const modelsDir = () => path.join(dataDir(), 'models');
+const mediaDir = () => path.join(dataDir(), 'media');
+const convFile = () => path.join(dataDir(), 'conversations.json');
+const setFile = () => path.join(dataDir(), 'settings.json');
+const secretFile = () => path.join(dataDir(), 'secrets.json');
+
+function readJson(f, dflt) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return dflt; } }
+function writeJson(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); const t = f + '.tmp'; fs.writeFileSync(t, JSON.stringify(v)); fs.renameSync(t, f); }
+
+function loadSettings() {
+  const s = readJson(setFile(), null);
+  const d = { strings: { temperature: '0.7', ui_language: 'auto', media_image_model: 'google/gemini-2.5-flash-image', media_fal_endpoint: 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video' },
+              ints: { mode: 0, preset: 0, local_answer_length: 1 }, bools: { media_cost_confirm: true } };
+  if (!s) return d;
+  for (const k of SET_STR) if (typeof s.strings?.[k] === 'string') d.strings[k] = s.strings[k];
+  for (const k of SET_INT) if (Number.isFinite(s.ints?.[k])) d.ints[k] = s.ints[k];
+  for (const k of SET_BOOL) if (typeof s.bools?.[k] === 'boolean') d.bools[k] = s.bools[k];
+  return d;
+}
+let settings = null;
+// API key: safeStorage (keychain OS) bila tersedia; fallback file permission 0600.
+function loadSecrets() { return readJson(secretFile(), {}); }
+function getSecret(k) {
+  const s = loadSecrets()[k]; if (!s) return '';
+  try { if (s.enc && safeStorage.isEncryptionAvailable()) return safeStorage.decryptString(Buffer.from(s.v, 'base64')); } catch {}
+  return s.enc ? '' : (s.v || '');
+}
+function setSecret(k, v) {
+  const all = loadSecrets();
+  if (!v) delete all[k];
+  else if (safeStorage.isEncryptionAvailable()) all[k] = { enc: true, v: safeStorage.encryptString(v).toString('base64') };
+  else all[k] = { enc: false, v };
+  writeJson(secretFile(), all);
+  try { fs.chmodSync(secretFile(), 0o600); } catch {}
+}
+function loadConvs() {
+  const c = readJson(convFile(), null);
+  if (c && Array.isArray(c.conversations)) return c;
+  return { version: 1, active_id: '', conversations: [] };
+}
+function saveConvs(c) {
+  c.conversations = c.conversations.slice(-200);
+  for (const cv of c.conversations) cv.messages = (cv.messages || []).slice(-1000);
+  writeJson(convFile(), c);
+}
+function isGguf(f) { try { const b = Buffer.alloc(4); const fd = fs.openSync(f, 'r'); fs.readSync(fd, b, 0, 4, 0); fs.closeSync(fd); return b.toString() === 'GGUF'; } catch { return false; } }
+function downloadedModels() {
+  fs.mkdirSync(modelsDir(), { recursive: true });
+  const files = fs.readdirSync(modelsDir()).filter(f => f.toLowerCase().endsWith('.gguf') && isGguf(path.join(modelsDir(), f)));
+  const out = [];
+  for (const m of CATALOG) if (files.includes(m.file)) out.push({ file: m.file, name: m.name, size: fs.statSync(path.join(modelsDir(), m.file)).size, catalogId: m.id });
+  for (const f of files) if (!CATALOG.some(m => m.file === f)) out.push({ file: f, name: f, size: fs.statSync(path.join(modelsDir(), f)).size, catalogId: null });
+  return out;
+}
+function normalizeBase(u) {
+  u = (u || '').trim().replace(/\/+$/, '');
+  u = u.replace(/\/(chat\/completions|models)$/, '').replace(/\/+$/, '');
+  if (u && !/^https?:\/\//i.test(u)) u = (/^(localhost|\d+\.\d+\.\d+\.\d+)/.test(u) ? 'http://' : 'https://') + u;
+  return u;
+}
+function send(channel, payload) { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); }
+function notifyDone(title, body, convId) {
+  if (win && win.isFocused()) return;
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body });
+  n.on('click', () => { if (win) { win.show(); win.focus(); send('open-conv', convId); } });
+  n.show();
+}
+
+// ---------- chat streaming (cloud/LAN/local-server semua OpenAI-compatible) ----------
+let chatAbort = null;
+async function streamChat({ base, key, model, messages, temperature, maxTokens }, onToken) {
+  const headers = { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream' };
+  if (key) headers.Authorization = 'Bearer ' + key;
+  if (base.includes('openrouter.ai')) { headers['HTTP-Referer'] = 'https://aichat.local'; headers['X-Title'] = 'Mz Local Agent'; }
+  const body = { model, messages, temperature, stream: true };
+  if (maxTokens) body.max_tokens = maxTokens;
+  chatAbort = new AbortController();
+  const res = await fetch(base + '/chat/completions', { method: 'POST', headers, body: JSON.stringify(body), signal: chatAbort.signal });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 300));
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('text/event-stream')) {
+    const j = await res.json();
+    const t = j.choices?.[0]?.message?.content || j.choices?.[0]?.text || '';
+    if (t) onToken(t);
+    return;
+  }
+  const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') return;
+      try {
+        const j = JSON.parse(data);
+        if (j.error) { onToken('\n[Error dari provider: ' + (j.error.message || j.error) + ']'); return; }
+        const t = j.choices?.[0]?.delta?.content || j.choices?.[0]?.message?.content || '';
+        if (t) onToken(t);
+      } catch {}
+    }
+  }
+}
+
+// ---------- local offline: llama-server sidecar ----------
+let llamaProc = null, llamaModel = null, llamaPort = 0;
+function llamaBin() {
+  const plat = process.platform === 'win32' ? 'win-x64' : process.platform === 'darwin' ? 'macos-arm64' : 'linux-x64';
+  const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  const bases = [path.join(process.resourcesPath || '', 'llama', plat), path.join(__dirname, '..', 'resources', 'llama', plat)];
+  for (const b of bases) { const p = path.join(b, exe); if (fs.existsSync(p)) return { bin: p, dir: b }; }
+  return null;
+}
+async function ensureLlama(modelFile) {
+  if (llamaProc && llamaModel === modelFile) return llamaPort;
+  stopLlama();
+  const found = llamaBin();
+  if (!found) throw new Error('Binary llama-server tidak ditemukan di paket aplikasi.');
+  llamaPort = 18787 + Math.floor(Math.random() * 500);
+  const threads = Math.max(2, os.cpus().length - 1);
+  const env = { ...process.env };
+  if (process.platform === 'linux') env.LD_LIBRARY_PATH = found.dir + (env.LD_LIBRARY_PATH ? ':' + env.LD_LIBRARY_PATH : '');
+  if (process.platform === 'darwin') env.DYLD_LIBRARY_PATH = found.dir + (env.DYLD_LIBRARY_PATH ? ':' + env.DYLD_LIBRARY_PATH : '');
+  llamaProc = spawn(found.bin, ['-m', path.join(modelsDir(), modelFile), '--host', '127.0.0.1', '--port', String(llamaPort),
+    '-c', '4096', '-t', String(threads), '--jinja'], { cwd: found.dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  llamaModel = modelFile;
+  let log = '';
+  llamaProc.stderr.on('data', d => { log = (log + d).slice(-4000); });
+  llamaProc.on('exit', () => { llamaProc = null; llamaModel = null; });
+  const deadline = Date.now() + 180000;
+  for (;;) {
+    if (!llamaProc) throw new Error('llama-server berhenti saat memuat model. ' + log.slice(-500));
+    try { const r = await fetch(`http://127.0.0.1:${llamaPort}/health`); if (r.ok) return llamaPort; } catch {}
+    if (Date.now() > deadline) { stopLlama(); throw new Error('Memuat model local terlalu lama.'); }
+    await new Promise(r => setTimeout(r, 500));
+  }
+}
+function stopLlama() { if (llamaProc) { try { llamaProc.kill(); } catch {} llamaProc = null; llamaModel = null; } }
+
+// ---------- download model: 4 koneksi Range, pause/lanjut/batal ----------
+const downloads = new Map(); // id -> state
+function httpGet(url, headers, redirects = 5) {
+  return new Promise((resolve, reject) => {
+    const mod = url.startsWith('https:') ? https : http;
+    const req = mod.get(url, { headers: { 'User-Agent': 'MzLocalAgent/1.6', ...headers } }, res => {
+      if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location && redirects > 0) {
+        res.resume(); resolve(httpGet(new URL(res.headers.location, url).href, headers, redirects - 1));
+      } else resolve(res);
+    });
+    req.on('error', reject);
+  });
+}
+async function startDownload(model) {
+  if (downloads.has(model.id)) return;
+  fs.mkdirSync(modelsDir(), { recursive: true });
+  const part = path.join(modelsDir(), model.file + '.part');
+  const metaF = part + '.meta.json';
+  let meta = readJson(metaF, null);
+  const SEG = 4;
+  if (!meta || meta.size !== model.size || !fs.existsSync(part)) {
+    meta = { size: model.size, segs: [] };
+    const chunk = Math.ceil(model.size / SEG);
+    for (let i = 0; i < SEG; i++) meta.segs.push({ start: i * chunk, end: Math.min(model.size, (i + 1) * chunk) - 1, done: 0 });
+    const fd = fs.openSync(part, 'w'); fs.ftruncateSync(fd, model.size); fs.closeSync(fd);
+  }
+  const st = { model, meta, part, metaF, paused: false, cancelled: false, reqs: [], started: Date.now(), bytesAtStart: meta.segs.reduce((a, s) => a + s.done, 0) };
+  downloads.set(model.id, st);
+  const emit = () => {
+    const done = meta.segs.reduce((a, s) => a + s.done, 0);
+    const dt = (Date.now() - st.started) / 1000;
+    const speed = dt > 0.5 ? (done - st.bytesAtStart) / dt : 0;
+    send('download-progress', { id: model.id, done, size: model.size, speed, paused: st.paused });
+  };
+  const saveMeta = () => writeJson(metaF, meta);
+  const timer = setInterval(() => { saveMeta(); emit(); }, 750);
+  try {
+    await Promise.all(meta.segs.map(async seg => {
+      while (seg.start + seg.done <= seg.end && !st.paused && !st.cancelled) {
+        const from = seg.start + seg.done;
+        const res = await httpGet(model.url, { Range: `bytes=${from}-${seg.end}` });
+        if (res.statusCode !== 206 && res.statusCode !== 200) throw new Error('HTTP ' + res.statusCode);
+        if (res.statusCode === 200 && from > 0) { res.resume(); throw new Error('Server tidak mendukung Range'); }
+        st.reqs.push(res);
+        const fd = fs.openSync(part, 'r+');
+        try {
+          for await (const buf of res) {
+            if (st.paused || st.cancelled) break;
+            fs.writeSync(fd, buf, 0, buf.length, seg.start + seg.done);
+            seg.done += buf.length;
+          }
+        } finally { fs.closeSync(fd); }
+      }
+    }));
+  } catch (e) {
+    clearInterval(timer); saveMeta(); downloads.delete(model.id);
+    if (!st.paused && !st.cancelled) send('download-error', { id: model.id, error: String(e.message || e) });
+    emit(); return;
+  }
+  clearInterval(timer); saveMeta(); emit();
+  const done = meta.segs.reduce((a, s) => a + s.done, 0);
+  downloads.delete(model.id);
+  if (st.cancelled) return;
+  if (done >= model.size && !st.paused) {
+    if (!isGguf(part)) { send('download-error', { id: model.id, error: 'File hasil download bukan GGUF valid.' }); return; }
+    fs.renameSync(part, path.join(modelsDir(), model.file));
+    try { fs.unlinkSync(metaF); } catch {}
+    send('download-done', { id: model.id });
+    notifyDone('Mz Local Agent', 'Model ' + model.name + ' selesai didownload.', '');
+  }
+}
+
+// ---------- backup kompatibel Android ----------
+function backupSummary() {
+  const convs = loadConvs();
+  const models = fs.existsSync(modelsDir()) ? fs.readdirSync(modelsDir()).filter(f => f.endsWith('.gguf')) : [];
+  const media = fs.existsSync(mediaDir()) ? fs.readdirSync(mediaDir()) : [];
+  const sizeOf = (dir, arr) => arr.reduce((a, f) => a + fs.statSync(path.join(dir, f)).size, 0);
+  return { conversations: convs.conversations.length, models: models.length, modelsSize: sizeOf(modelsDir(), models),
+           media: media.length, mediaSize: sizeOf(mediaDir(), media) };
+}
+async function exportBackup() {
+  const { filePath, canceled } = await dialog.showSaveDialog(win, { defaultPath: 'mz-local-agent-backup.zip', filters: [{ name: 'Backup', extensions: ['zip'] }] });
+  if (canceled || !filePath) return { ok: false };
+  const AdmZip = require('adm-zip');
+  const zip = new AdmZip();
+  const convs = loadConvs();
+  const models = fs.existsSync(modelsDir()) ? fs.readdirSync(modelsDir()).filter(f => f.endsWith('.gguf')) : [];
+  const media = fs.existsSync(mediaDir()) ? fs.readdirSync(mediaDir()) : [];
+  const manifest = { format: 'mz-local-agent-backup', version: 1, created_at: Date.now(),
+    conversations: convs.conversations.length, models: models.length, media: media.length, contains_api_keys: false };
+  zip.addFile('manifest.json', Buffer.from(JSON.stringify(manifest)));
+  zip.addFile('conversations.json', Buffer.from(JSON.stringify(convs)));
+  const s = { strings: {}, ints: {}, bools: {} };
+  for (const k of SET_STR) if (settings.strings[k] !== undefined) s.strings[k] = settings.strings[k];
+  for (const k of SET_INT) if (settings.ints[k] !== undefined) s.ints[k] = settings.ints[k];
+  for (const k of SET_BOOL) if (settings.bools[k] !== undefined) s.bools[k] = settings.bools[k];
+  zip.addFile('settings.json', Buffer.from(JSON.stringify(s)));
+  for (const f of models) { zip.addLocalFile(path.join(modelsDir(), f), 'models'); }
+  for (const f of media) { zip.addLocalFile(path.join(mediaDir(), f), 'media'); }
+  for (const e of zip.getEntries()) if (e.entryName.startsWith('models/') || e.entryName.startsWith('media/')) e.header.method = 0; // STORED seperti Android
+  zip.writeZip(filePath);
+  return { ok: true, path: filePath };
+}
+async function importBackup() {
+  const { filePaths, canceled } = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Backup', extensions: ['zip'] }] });
+  if (canceled || !filePaths[0]) return { ok: false };
+  const AdmZip = require('adm-zip');
+  const zip = new AdmZip(filePaths[0]);
+  const entries = zip.getEntries();
+  if (!entries.length || entries[0].entryName !== 'manifest.json') throw new Error('Bukan file backup Mz Local Agent (manifest tidak ada).');
+  const manifest = JSON.parse(entries[0].getData().toString('utf8'));
+  if (manifest.format !== 'mz-local-agent-backup' || manifest.version !== 1) throw new Error('Format/versi backup tidak didukung.');
+  const staging = path.join(dataDir(), 'import-staging');
+  fs.rmSync(staging, { recursive: true, force: true }); fs.mkdirSync(staging, { recursive: true });
+  try {
+    for (const e of entries.slice(1)) {
+      const name = e.entryName;
+      if (name.endsWith('/')) continue;
+      const ok = name === 'conversations.json' || name === 'settings.json' || name.startsWith('models/') || name.startsWith('media/');
+      if (!ok) throw new Error('Entri backup tidak dikenal: ' + name);
+      const leaf = name.split('/').pop();
+      if (!leaf || leaf.includes('..') || name.includes('\\')) throw new Error('Nama file backup tidak aman: ' + name);
+      const target = path.resolve(staging, name);
+      if (!target.startsWith(path.resolve(staging) + path.sep)) throw new Error('Path backup keluar folder: ' + name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, e.getData());
+    }
+    const convP = path.join(staging, 'conversations.json');
+    let convs = null;
+    if (fs.existsSync(convP)) { convs = JSON.parse(fs.readFileSync(convP, 'utf8')); if (!Array.isArray(convs.conversations)) throw new Error('conversations.json rusak.'); }
+    const setP = path.join(staging, 'settings.json');
+    if (fs.existsSync(setP)) {
+      const s = JSON.parse(fs.readFileSync(setP, 'utf8'));
+      for (const k of SET_STR) if (typeof s.strings?.[k] === 'string') settings.strings[k] = s.strings[k];
+      for (const k of SET_INT) if (Number.isFinite(s.ints?.[k])) settings.ints[k] = s.ints[k];
+      for (const k of SET_BOOL) if (typeof s.bools?.[k] === 'boolean') settings.bools[k] = s.bools[k];
+      writeJson(setFile(), settings);
+    }
+    if (convs) saveConvs(convs);
+    for (const sub of ['models', 'media']) {
+      const src = path.join(staging, sub);
+      if (fs.existsSync(src)) for (const f of fs.readdirSync(src)) {
+        const dest = path.join(sub === 'models' ? modelsDir() : mediaDir(), path.basename(f));
+        fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(path.join(src, f), dest);
+      }
+    }
+    return { ok: true, summary: backupSummary() };
+  } finally { fs.rmSync(staging, { recursive: true, force: true }); }
+}
+
+// ---------- media ----------
+async function mediaImage({ prompt, imageDataUrl }) {
+  const base = normalizeBase(settings.strings.base_0 || PRESETS[0].base);
+  const key = getSecret('apikey_0');
+  const content = [{ type: 'text', text: prompt }];
+  if (imageDataUrl) content.push({ type: 'image_url', image_url: { url: imageDataUrl } });
+  const res = await fetch(base + '/chat/completions', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'HTTP-Referer': 'https://aichat.local', 'X-Title': 'Mz Local Agent' },
+    body: JSON.stringify({ model: settings.strings.media_image_model, messages: [{ role: 'user', content }], modalities: ['image', 'text'] }) });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 300));
+  const j = await res.json();
+  const msg = j.choices?.[0]?.message || {};
+  const url = msg.images?.[0]?.image_url?.url || msg.images?.[0]?.url;
+  if (!url) throw new Error('Provider tidak mengembalikan gambar.');
+  fs.mkdirSync(mediaDir(), { recursive: true });
+  const name = 'img-' + Date.now() + '.png';
+  fs.writeFileSync(path.join(mediaDir(), name), Buffer.from(url.split(',')[1] || '', 'base64'));
+  return { file: name, dataUrl: url, text: msg.content || '' };
+}
+async function mediaVideo({ prompt, imageDataUrl }) {
+  const key = getSecret('fal_apikey');
+  if (!key) throw new Error('API key fal.ai belum diisi di Pengaturan.');
+  const endpoint = (settings.strings.media_fal_endpoint || '').replace(/^\/+|\/+$/g, '');
+  const payload = { prompt }; if (imageDataUrl) payload.image_url = imageDataUrl;
+  const sub = await fetch('https://queue.fal.run/' + endpoint, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Key ' + key }, body: JSON.stringify(payload) });
+  if (!sub.ok) throw new Error('HTTP ' + sub.status + ': ' + (await sub.text()).slice(0, 300));
+  const sj = await sub.json();
+  const deadline = Date.now() + 45 * 60 * 1000;
+  for (;;) {
+    if (Date.now() > deadline) throw new Error('Generate video melewati batas 45 menit.');
+    await new Promise(r => setTimeout(r, 10000));
+    try {
+      const st = await (await fetch(sj.status_url, { headers: { Authorization: 'Key ' + key } })).json();
+      send('media-progress', { status: st.status });
+      if (st.status === 'COMPLETED') break;
+    } catch {}
+  }
+  const rj = await (await fetch(sj.response_url, { headers: { Authorization: 'Key ' + key } })).json();
+  const url = rj.video?.url || rj.video_url || rj.videos?.[0]?.url;
+  if (!url) throw new Error('fal.ai tidak mengembalikan URL video. ' + JSON.stringify(rj).slice(0, 200));
+  fs.mkdirSync(mediaDir(), { recursive: true });
+  const name = 'video-' + Date.now() + '.mp4';
+  const buf = Buffer.from(await (await fetch(url)).arrayBuffer());
+  fs.writeFileSync(path.join(mediaDir(), name), buf);
+  notifyDone('Mz Local Agent', 'Video selesai dibuat.', '');
+  return { file: name, path: path.join(mediaDir(), name) };
+}
+
+// ---------- IPC ----------
+function statePayload() {
+  return { settings, presets: PRESETS, catalog: CATALOG, downloaded: downloadedModels(),
+    convs: loadConvs(), locale: app.getLocale(), version: app.getVersion(),
+    hasKeys: Object.fromEntries([...Array(8).keys()].map(i => ['apikey_' + i, !!getSecret('apikey_' + i)]).concat([['fal_apikey', !!getSecret('fal_apikey')]])),
+    backup: backupSummary(), totalRamGb: Math.round(os.totalmem() / 1073741824) };
+}
+ipcMain.handle('get-state', () => statePayload());
+ipcMain.handle('save-settings', (_e, s) => { settings = s; writeJson(setFile(), settings); return true; });
+ipcMain.handle('set-secret', (_e, k, v) => { setSecret(k, v); return true; });
+ipcMain.handle('save-convs', (_e, c) => { saveConvs(c); return true; });
+ipcMain.handle('open-external', (_e, url) => shell.openExternal(url));
+ipcMain.handle('list-provider-models', async (_e, presetIdx) => {
+  const base = normalizeBase(settings.strings['base_' + presetIdx] || PRESETS[presetIdx].base);
+  const key = getSecret('apikey_' + presetIdx);
+  const res = await fetch(base + '/models', { headers: key ? { Authorization: 'Bearer ' + key } : {} });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const j = await res.json();
+  return (j.data || []).map(m => m.id).filter(Boolean);
+});
+ipcMain.handle('chat-send', async (_e, req) => {
+  const { convId, mode, presetIdx, messages, imageDataUrl } = req;
+  const temp = Math.min(2, Math.max(0, parseFloat(settings.strings.temperature) || 0.7));
+  const msgs = [];
+  if (settings.strings.system) msgs.push({ role: 'system', content: settings.strings.system });
+  for (const m of messages.slice(-30)) msgs.push({ role: m.role, content: m.content });
+  if (imageDataUrl && msgs.length) {
+    const last = msgs[msgs.length - 1];
+    last.content = [{ type: 'text', text: last.content }, { type: 'image_url', image_url: { url: imageDataUrl } }];
+  }
+  let full = '';
+  const onToken = t => { full += t; send('chat-token', { convId, token: t }); };
+  try {
+    if (mode === 'local') {
+      const file = settings.strings.local_model;
+      if (!file) throw new Error('Belum ada model local dipilih. Download dulu di Model Local.');
+      const port = await ensureLlama(file);
+      const maxTokens = [256, 512, 1024][settings.ints.local_answer_length] || 512;
+      await streamChat({ base: `http://127.0.0.1:${port}/v1`, key: '', model: file, messages: msgs, temperature: temp, maxTokens }, onToken);
+    } else {
+      const base = normalizeBase(settings.strings['base_' + presetIdx] || PRESETS[presetIdx].base);
+      const model = settings.strings['model_' + presetIdx] || PRESETS[presetIdx].model;
+      if (!base || !model) throw new Error('Base URL / model provider belum diisi di Pengaturan.');
+      await streamChat({ base, key: getSecret('apikey_' + presetIdx), model, messages: msgs, temperature: temp }, onToken);
+    }
+    send('chat-done', { convId, text: full });
+    notifyDone('Mz Local Agent', full.slice(0, 120) || 'Balasan selesai.', convId);
+    return { ok: true, text: full };
+  } catch (e) {
+    const stopped = e.name === 'AbortError';
+    send('chat-done', { convId, text: full, error: stopped ? null : String(e.message || e), stopped });
+    return { ok: false, text: full, error: stopped ? null : String(e.message || e), stopped };
+  }
+});
+ipcMain.handle('chat-stop', () => { if (chatAbort) chatAbort.abort(); return true; });
+ipcMain.handle('download-start', (_e, id) => { const m = CATALOG.find(x => x.id === id); if (m) startDownload(m); return true; });
+ipcMain.handle('download-pause', (_e, id) => { const st = downloads.get(id); if (st) { st.paused = true; st.reqs.forEach(r => r.destroy()); } return true; });
+ipcMain.handle('download-cancel', (_e, id) => {
+  const st = downloads.get(id); const m = CATALOG.find(x => x.id === id);
+  if (st) { st.cancelled = true; st.reqs.forEach(r => r.destroy()); }
+  if (m) { for (const suf of ['.part', '.part.meta.json']) try { fs.unlinkSync(path.join(modelsDir(), m.file + suf)); } catch {} }
+  return true;
+});
+ipcMain.handle('model-delete', (_e, file) => {
+  if (llamaModel === file) stopLlama();
+  try { fs.unlinkSync(path.join(modelsDir(), path.basename(file))); } catch {}
+  return downloadedModels();
+});
+ipcMain.handle('backup-export', () => exportBackup());
+ipcMain.handle('backup-import', async () => { const r = await importBackup(); return { ...r, state: statePayload() }; });
+ipcMain.handle('media-image', (_e, req) => mediaImage(req));
+ipcMain.handle('media-video', (_e, req) => mediaVideo(req));
+ipcMain.handle('pick-image', async () => {
+  const { filePaths, canceled } = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Gambar', extensions: ['png','jpg','jpeg','webp','gif'] }] });
+  if (canceled || !filePaths[0]) return null;
+  const ext = path.extname(filePaths[0]).slice(1).toLowerCase().replace('jpg', 'jpeg');
+  return { name: path.basename(filePaths[0]), dataUrl: `data:image/${ext};base64,` + fs.readFileSync(filePaths[0]).toString('base64') };
+});
+ipcMain.handle('pick-file', async () => {
+  const { filePaths, canceled } = await dialog.showOpenDialog(win, { properties: ['openFile'] });
+  if (canceled || !filePaths[0]) return null;
+  const buf = fs.readFileSync(filePaths[0]);
+  if (buf.length > 512 * 1024) throw new Error('File terlalu besar (maks 512 KB).');
+  return { name: path.basename(filePaths[0]), path: filePaths[0], content: buf.toString('utf8') };
+});
+ipcMain.handle('save-edited-file', async (_e, { filePath, content }) => {
+  if (filePath && fs.existsSync(filePath)) fs.copyFileSync(filePath, filePath + '.bak');
+  const target = filePath || (await dialog.showSaveDialog(win, {})).filePath;
+  if (!target) return { ok: false };
+  fs.writeFileSync(target, content);
+  return { ok: true, path: target };
+});
+ipcMain.handle('reveal-media', (_e, file) => { shell.showItemInFolder(path.join(mediaDir(), path.basename(file))); return true; });
+
+function createWindow() {
+  win = new BrowserWindow({ width: 1180, height: 780, minWidth: 860, minHeight: 560, backgroundColor: '#000000',
+    title: 'Mz Local Agent', autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
+  Menu.setApplicationMenu(null);
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+}
+app.whenReady().then(() => {
+  settings = loadSettings();
+  fs.mkdirSync(modelsDir(), { recursive: true }); fs.mkdirSync(mediaDir(), { recursive: true });
+  createWindow();
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+app.on('window-all-closed', () => { stopLlama(); if (process.platform !== 'darwin') app.quit(); });
+app.on('before-quit', stopLlama);
