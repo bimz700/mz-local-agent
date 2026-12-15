@@ -1,123 +1,98 @@
-# Mz Local Agent
+Mz Local Agent
 
-Aplikasi chat AI Android dengan tiga jalur otak dalam satu aplikasi, plus
-agent yang tetap bekerja di background.
+An Android AI chat application featuring three different AI processing modes in one app, along with a background agent that keeps working even when the app is closed.
 
-Dibuat oleh **Bima Aldyansyah**.
+Created by Bimz.
 
-## Fitur
+Features
 
-- **Cloud provider** — OpenRouter, OpenAI, Groq, DeepSeek, Together AI,
-  atau provider custom lain yang formatnya OpenAI-compatible.
-- **Local server di PC (LAN)** — Ollama atau LM Studio di PC, diakses
-  dari HP lewat WiFi yang sama.
-- **Local Offline di HP** — model GGUF berjalan langsung di HP memakai
-  [llama.cpp](https://github.com/ggml-org/llama.cpp), tanpa internet.
-  Backend CPU dibangun dalam beberapa varian (armv8.0 sampai armv9.2)
-  dan dipilih saat runtime sesuai fitur CPU HP.
-- **Katalog model local + download background** — model GGUF pilihan
-  (ringan, uncensored, sampai eksperimental) bisa didownload di
-  background dengan Pause/Lanjut/Batal, resume, dan beberapa koneksi
-  paralel.
-- **Agent background** — kirim pesan local lalu keluar aplikasi;
-  proses tetap jalan dan notifikasi **Balasan selesai** muncul saat
-  jawaban siap.
-- **Multi-percakapan** — chat baru tidak menghapus chat lama; semua
-  percakapan tersimpan dan bisa dicari.
-- **Lampiran file & gambar** — edit file teks/kode dengan pratinjau
-  diff dan backup otomatis; kirim gambar ke model vision cloud/LAN.
-- **Media cloud** — generate/edit gambar via OpenRouter, generate
-  video via fal.ai di background.
-- **Backup ekspor/impor** — pindahkan percakapan, pengaturan, model
-  terdownload, dan galeri ke device lain. API key tidak ikut diekspor.
-- **Bahasa UI otomatis** mengikuti region HP (Indonesia/English).
-- UI hitam elegan, panel yang bisa hilang agar layar chat bersih.
+- Cloud Providers — OpenRouter, OpenAI, Groq, DeepSeek, Together AI, and other custom OpenAI-compatible providers.
+- Local PC Server (LAN) — Connect to Ollama or LM Studio running on your PC through the same Wi-Fi network.
+- On-Device Offline AI — Run GGUF models directly on your Android device using "llama.cpp" (https://github.com/ggml-org/llama.cpp), completely without an internet connection. Multiple CPU backend variants are built (ARMv8.0 through ARMv9.2) and automatically selected at runtime based on your device's CPU capabilities.
+- Local Model Catalog + Background Downloads — Download selected GGUF models, ranging from lightweight and uncensored models to experimental ones. Supports Pause, Resume, Cancel, download resumption, and multiple parallel connections.
+- Background Agent — Send a message to a local model and leave the app. Processing continues in the background, and a Reply Ready notification appears when the response is complete.
+- Multi-Conversation Support — Start new chats without losing previous conversations. All conversations are saved and searchable.
+- File & Image Attachments — Edit text and code files with diff previews and automatic backups. Send images to cloud or LAN vision models.
+- Cloud Media Generation — Generate and edit images through OpenRouter, and generate videos through fal.ai in the background.
+- Backup & Restore — Export and import conversations, settings, downloaded models, and gallery content to another device. API keys are excluded from backups.
+- Automatic UI Language — Automatically follows your device's regional settings (Indonesian/English).
+- Elegant Black UI — A clean, dark interface with collapsible panels to keep the chat screen distraction-free.
 
-Dokumentasi lengkap bahasa Indonesia ada di
-[README-Indonesia.md](README-Indonesia.md).
+Complete documentation in Indonesian is available in "README-Indonesia.md" (README-Indonesia.md).
 
-## API key
+API Keys
 
-Aplikasi ini **tidak membawa API key bawaan**. Untuk mode cloud dan
-media, isi API key milikmu sendiri di Pengaturan Provider. API key
-disimpan terenkripsi di HP (Android Keystore), tidak ditanam di APK,
-dan tidak ikut diekspor dalam backup.
+This application does not include any built-in API keys. To use cloud providers and media generation features, you must enter your own API keys in Provider Settings.
 
-## Membangun dari source
+API keys are encrypted and stored on your device using Android Keystore. They are never embedded in the APK and are excluded from exported backups.
 
-Build manual tanpa Gradle: `aapt2` + `javac` + `d8` + `zipalign` +
-`apksigner`, plus CMake untuk library native.
+Building from Source
 
-Kebutuhan:
+The application uses a manual build process without Gradle, utilizing "aapt2" + "javac" + "d8" + "zipalign" + "apksigner", along with CMake for native libraries.
+
+Requirements
 
 - JDK 17
-- Android SDK platform 34 + build-tools 34.0.0
+- Android SDK Platform 34 + Build Tools 34.0.0
 - Android NDK r26d
 - CMake 3.22+
 
-Secara default `build.sh` mencari toolchain di `./tools/`
-(`tools/jdk17`, `tools/android-sdk`, `tools/android-ndk-r26d`).
-Lokasi lain bisa diatur lewat env `JAVA_HOME`, `ANDROID_SDK_ROOT`,
-dan `ANDROID_NDK_HOME`.
+By default, "build.sh" looks for the toolchain inside "./tools/":
 
-Library native memakai llama.cpp yang **tidak disertakan** di repo
-ini. Clone dulu ke `third_party/llama.cpp`:
+- "tools/jdk17"
+- "tools/android-sdk"
+- "tools/android-ndk-r26d"
 
-```bash
+Alternative locations can be configured through the following environment variables: "JAVA_HOME", "ANDROID_SDK_ROOT", and "ANDROID_NDK_HOME".
+
+The native library uses llama.cpp, which is not included in this repository. Clone it into "third_party/llama.cpp" first:
+
 git clone https://github.com/ggml-org/llama.cpp third_party/llama.cpp
-```
 
-Lalu build:
+Build Instructions
 
-```bash
-# Build library native (arm64-v8a) + APK
+Build the native library (arm64-v8a) and APK:
+
 BUILD_NATIVE=1 ./build.sh
 
-# Build APK saja (memakai native-libs/ yang sudah ada)
+Build the APK only (using existing libraries in "native-libs/"):
+
 ./build.sh
-```
 
-Hasil APK ada di `dist/`. Bila `debug.keystore` belum ada, build
-membuat debug key sendiri untuk signing lokal. Keystore tidak pernah
-di-commit ke repo ini; untuk rilis resmi gunakan keystore milikmu
-sendiri dan simpan di luar repo.
+The resulting APK will be available in the "dist/" directory.
 
-Tes host (tanpa jaringan) ada di `tests/`. Tes membutuhkan
-`tests/lib/json-20240303.jar` (org.json), yang tidak disertakan;
-download dari Maven Central lalu jalankan:
+If "debug.keystore" does not exist, the build script automatically generates a debug key for local signing. Keystores are never committed to this repository. For official releases, use your own keystore and store it outside the repository.
 
-```bash
+Tests
+
+Host-side tests (without network access) are available in the "tests/" directory.
+
+Tests require "tests/lib/json-20240303.jar" ("org.json"), which is not included in this repository. Download it from Maven Central before running:
+
 ./tests/run_tests.sh
-```
 
-## Kredit
+Credits
 
-**Dibuat oleh Bima Aldyansyah.**
+Created by Bima Aldyansyah.
 
-### Dukung Kreator
+Support the Creator
 
 - Sociabuzz: https://sociabuzz.com/bimaldysh
 - Saweria: https://saweria.co/BimaGigu
 
-### Media Sosial
+Social Media
 
 - Facebook: https://www.facebook.com/bima.aldyansyah
 - TikTok: https://www.tiktok.com/@bimasianakpintar
 - Instagram: https://www.instagram.com/bimaldysh
 - GitHub: https://github.com/bimz700
 
-## Lisensi pihak ketiga
+Third-Party Licenses
 
-Source aplikasi ini berlisensi MIT (lihat [LICENSE](LICENSE)).
-Komponen dan layanan pihak ketiga tetap milik pemiliknya dan tunduk
-pada lisensi/ketentuan mereka masing-masing, antara lain:
+The application source code is licensed under the MIT License (see "LICENSE" (LICENSE)).
 
-- **llama.cpp / ggml** (mesin local offline) — lisensi MIT,
-  https://github.com/ggml-org/llama.cpp
-- **Model-model GGUF** di katalog (Qwen/Alibaba, Llama/Meta,
-  Gemma/Google, Phi/Microsoft, DeepSeek, Dolphin/Cognitive
-  Computations, dan lainnya) diunduh dari Hugging Face dan tunduk
-  pada lisensi model masing-masing.
-- **Provider cloud** (OpenRouter, fal.ai, dan lainnya) serta
-  **Ollama/LM Studio** untuk server local PC adalah layanan/produk
-  pihak ketiga; API key dan saldo adalah milik pengguna.
+Third-party components and services remain the property of their respective owners and are subject to their own licenses and terms, including:
+
+- llama.cpp / ggml (offline local inference engine) — MIT License: https://github.com/ggml-org/llama.cpp
+- GGUF Models in the catalog (Qwen/Alibaba, Llama/Meta, Gemma/Google, Phi/Microsoft, DeepSeek, Dolphin/Cognitive Computations, and others) are downloaded from Hugging Face and are subject to their respective model licenses.
+- Cloud Providers (OpenRouter, fal.ai, and others), as well as Ollama/LM Studio for local PC servers, are third-party services and products. API keys and account balances belong to the users.
