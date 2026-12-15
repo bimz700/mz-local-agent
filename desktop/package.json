@@ -1,6 +1,6 @@
 {
   "name": "mz-local-agent",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Mz Local Agent \u2014 desktop AI chat: cloud, local server, and offline local models (llama.cpp). By Bima Aldyansyah.",
   "main": "src/main.js",
   "author": "Bima Aldyansyah",
@@ -9,8 +9,7 @@
     "start": "electron .",
     "test": "node tests/run.js",
     "dist:linux": "electron-builder --linux AppImage tar.gz",
-    "dist:win": "electron-builder --win nsis portable",
-    "dist:mac": "electron-builder --mac dmg zip"
+    "dist:win": "electron-builder --win nsis portable"
   },
   "devDependencies": {
     "electron": "^33.2.1",
@@ -48,14 +47,27 @@
       ],
       "icon": "build/icon.png"
     },
-    "mac": {
-      "target": [
-        "dmg",
-        "zip"
+    "artifactName": "MzLocalAgent-${version}-${os}-${arch}.${ext}",
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "license": "build/license.txt",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Mz Local Agent",
+      "deleteAppDataOnUninstall": false,
+      "uninstallDisplayName": "Mz Local Agent ${version}",
+      "artifactName": "MzLocalAgent-${version}-win-${arch}.${ext}",
+      "guid": "8f3a2c41-6d5e-4b7a-9c1d-2e4f6a8b0c1d",
+      "runAfterFinish": true,
+      "displayLanguageSelector": false,
+      "installerLanguages": [
+        "id_ID",
+        "en_US"
       ],
-      "category": "public.app-category.utilities",
-      "icon": "build/icon.png"
-    },
-    "artifactName": "MzLocalAgent-${version}-${os}-${arch}.${ext}"
+      "language": "1033"
+    }
   }
 }
