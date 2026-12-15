@@ -6,13 +6,19 @@ import com.k2fsa.sherpa.onnx.GeneratedAudio;
 import com.k2fsa.sherpa.onnx.GenerationConfig;
 import com.k2fsa.sherpa.onnx.OfflineTts;
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig;
+import com.k2fsa.sherpa.onnx.OfflineTtsKittenModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsMatchaModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineTtsPocketModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineTtsZipVoiceModelConfig;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -49,43 +55,46 @@ public final class PiperTtsEngine {
                                                String text,
                                                float speed,
                                                File outWav) throws Exception {
-        if (m == null || m.files.length < 2) {
-            throw new Exception("paket model Piper tidak lengkap");
-        }
-        File model = new File(modelsDir, m.files[0].file);
-        File tokens = new File(modelsDir, m.files[1].file);
-        if (!model.exists() || !tokens.exists()) {
-            throw new Exception("file model " + m.name + " belum lengkap");
-        }
-        String key = model.getAbsolutePath() + "|" + tokens.getAbsolutePath();
+        File[] files = validatePackage(m, modelsDir);
+        File model = files[0];
+        File tokens = files[1];
+        String key = model.getAbsolutePath() + "|" + model.length()
+                + "|" + tokens.getAbsolutePath() + "|" + tokens.length();
         if (cached == null || !key.equals(cachedKey)) {
             if (cached != null) {
                 try { cached.release(); } catch (Throwable ignored) {}
                 cached = null;
+                cachedKey = "";
             }
-            OfflineTtsVitsModelConfig vits = new OfflineTtsVitsModelConfig();
-            vits.setModel(model.getAbsolutePath());
-            vits.setTokens(tokens.getAbsolutePath());
-            OfflineTtsModelConfig modelConfig = new OfflineTtsModelConfig();
-            modelConfig.setVits(vits);
-            modelConfig.setMatcha(new OfflineTtsMatchaModelConfig());
-            modelConfig.setKokoro(new OfflineTtsKokoroModelConfig());
-            modelConfig.setNumThreads(2);
-            modelConfig.setDebug(false);
-            modelConfig.setProvider("cpu");
-            OfflineTtsConfig config = new OfflineTtsConfig();
-            config.setModel(modelConfig);
-            config.setMaxNumSentences(1);
-            cached = new OfflineTts(ctx.getAssets(), config);
+            try {
+                // Model hasil download ada di filesystem, BUKAN assets:
+                // AssetManager wajib null agar sherpa memakai
+                // newFromFile. AssetManager non-null membuat path
+                // absolut dicari di dalam APK dan native gagal dibuat.
+                cached = new OfflineTts(null, createConfig(model, tokens));
+            } catch (Throwable e) {
+                throw new Exception("Mesin suara " + m.name
+                        + " gagal dimulai. File modelnya mungkin rusak; "
+                        + "hapus model ini lalu download ulang. ("
+                        + e.getMessage() + ")", e);
+            }
             cachedKey = key;
         }
         int[][] codepoints = phonemeCodepoints(text, languageOf(m));
-        if (codepoints.length == 0) throw new Exception("teks kosong");
-        GenerationConfig gen = new GenerationConfig();
-        gen.setSid(0);
-        gen.setSpeed(speed > 0 ? speed : 1.0f);
-        gen.setPhonemeCodepoints(codepoints);
-        GeneratedAudio audio = cached.generateWithConfig("", gen);
+        if (codepoints.length == 0) {
+            throw new Exception("Teksnya kosong, tulis dulu teks yang "
+                    + "mau dibacakan.");
+        }
+        GenerationConfig gen = createGenerationConfig(
+                speed > 0 ? speed : 1.0f, codepoints);
+        GeneratedAudio audio;
+        try {
+            audio = cached.generateWithConfig("", gen);
+        } catch (Throwable e) {
+            throw new Exception("Suara " + m.name + " gagal dibuat. "
+                    + "Coba teks yang lebih pendek, atau hapus lalu "
+                    + "download ulang modelnya. (" + e.getMessage() + ")", e);
+        }
         float[] samples = audio.getSamples();
         int sampleRate = audio.getSampleRate();
         if (samples == null || samples.length == 0 || sampleRate <= 0) {
@@ -93,6 +102,101 @@ public final class PiperTtsEngine {
         }
         writeWav(outWav, samples, sampleRate);
         return outWav;
+    }
+
+    /**
+     * Validasi paket Piper sebelum Play/sintesis: ukuran persis sesuai
+     * katalog (menangkap file lama hasil Lengkapi yang beda versi),
+     * model ONNX non-kosong, dan tokens.txt format sherpa
+     * ("simbol id" per baris, id berurutan mulai 0). Pesan error
+     * manusiawi + langkah perbaikan, bukan pesan native mentah.
+     */
+    public static File[] validatePackage(AppState.CatalogModel m,
+                                         File modelsDir) throws Exception {
+        if (m == null || m.files.length < 2 || modelsDir == null) {
+            throw new Exception("Paket model suara tidak lengkap. "
+                    + "Download dulu modelnya sampai selesai.");
+        }
+        File model = new File(modelsDir, m.files[0].file);
+        File tokens = new File(modelsDir, m.files[1].file);
+        if (!model.isFile() || model.length() != m.files[0].size) {
+            throw new Exception("File suara " + m.name + " belum lengkap "
+                    + "atau rusak. Tekan Lengkapi/Download ulang model "
+                    + "ini, lalu coba Play lagi.");
+        }
+        if (!tokens.isFile() || tokens.length() != m.files[1].size
+                || !isValidTokens(tokens)) {
+            throw new Exception("File fonem " + m.name + " belum lengkap "
+                    + "atau rusak. Tekan Lengkapi/Download ulang model "
+                    + "ini, lalu coba Play lagi.");
+        }
+        return new File[]{model, tokens};
+    }
+
+    /** tokens.txt sherpa: tiap baris "simbol id", id 0..n-1 berurutan. */
+    static boolean isValidTokens(File tokens) {
+        try {
+            List<String> lines = Files.readAllLines(tokens.toPath(),
+                    StandardCharsets.UTF_8);
+            if (lines.size() < 20) return false;
+            for (int i = 0; i < lines.size(); i++) {
+                String line = lines.get(i);
+                int sp = line.lastIndexOf(' ');
+                if (sp < 0) return false;
+                if (Integer.parseInt(line.substring(sp + 1).trim()) != i) {
+                    return false;
+                }
+            }
+            return lines.get(0).startsWith("_ ");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Konfigurasi sherpa-onnx v2 untuk Piper/VITS.
+     *
+     * PENTING: konstruktor Java tanpa argumen pada kelas Kotlin
+     * sherpa-onnx MELEWATI nilai default Kotlin (string jadi null,
+     * skala jadi 0), dan JNI menolaknya sebagai
+     * "Invalid OfflineTtsConfig". Karena itu semua field diisi
+     * eksplisit lewat konstruktor penuh, termasuk sub-konfigurasi
+     * keluarga model lain (string kosong, skala default resmi).
+     *
+     * dataDir/dictDir/lexicon sengaja kosong: sejak sherpa-onnx
+     * v2.0.0 espeak-ng dihapus (data_dir diabaikan) dan fonem
+     * dikirim lewat GenerationConfig.phonemeCodepoints dari G2P
+     * aplikasi sendiri, sesuai contoh resmi
+     * test-offline-tts-piper-phonemize. ruleFsts/ruleFars kosong.
+     */
+    public static OfflineTtsConfig createConfig(File model, File tokens) {
+        OfflineTtsVitsModelConfig vits = new OfflineTtsVitsModelConfig(
+                model.getAbsolutePath(), "", tokens.getAbsolutePath(),
+                "", "", 0.667f, 0.8f, 1.0f);
+        OfflineTtsModelConfig modelConfig = new OfflineTtsModelConfig(
+                vits,
+                new OfflineTtsMatchaModelConfig(
+                        "", "", "", "", "", "", 0.667f, 1.0f),
+                new OfflineTtsKokoroModelConfig(
+                        "", "", "", "", "", "", "", 1.0f),
+                new OfflineTtsZipVoiceModelConfig(
+                        "", "", "", "", "", "",
+                        0.1f, 0.5f, 0.1f, 1.0f),
+                new OfflineTtsKittenModelConfig(
+                        "", "", "", "", 1.0f, ""),
+                new OfflineTtsPocketModelConfig(
+                        "", "", "", "", "", "", "", 50),
+                new OfflineTtsSupertonicModelConfig(
+                        "", "", "", "", "", "", ""),
+                2, false, "cpu");
+        return new OfflineTtsConfig(modelConfig, "", "", 1, 0.2f);
+    }
+
+    /** GenerationConfig penuh: fonem dari G2P sendiri, tanpa lexicon. */
+    public static GenerationConfig createGenerationConfig(
+            float speed, int[][] codepoints) {
+        return new GenerationConfig(0.2f, speed, 0, null, 0, "", 5,
+                null, codepoints, null);
     }
 
     /** Tulis WAV PCM16 mono dari sampel float [-1,1]. */
