@@ -1,6 +1,6 @@
 {
   "name": "mz-local-agent",
-  "version": "1.8.0",
+  "version": "1.8.4",
   "description": "Mz Local Agent \u2014 desktop AI chat: cloud, local server, and offline local models (llama.cpp). By Bima Aldyansyah.",
   "main": "src/main.js",
   "author": "Bimz",
