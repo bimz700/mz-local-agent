@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build manual tanpa Gradle: aapt2 + javac + d8 + zipalign + apksigner.
-# Toolchain dicari di ./tools (bisa dioverride lewat env JAVA_HOME/ANDROID_SDK_ROOT/ANDROID_NDK_HOME).
+# Toolchain dicari di ~/workspace/tools (bisa dioverride lewat env).
 set -euo pipefail
 cd "$(dirname "$0")"
 
-export JAVA_HOME="${JAVA_HOME:-$(pwd)/tools/jdk17}"
+export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/jdk17}"
 export PATH="$JAVA_HOME/bin:$PATH"
-SDK="${ANDROID_SDK_ROOT:-$(pwd)/tools/android-sdk}"
-NDK="${ANDROID_NDK_HOME:-$(pwd)/tools/android-ndk-r26d}"
+SDK="${ANDROID_SDK_ROOT:-$HOME/workspace/tools/android-sdk}"
+NDK="${ANDROID_NDK_HOME:-$HOME/workspace/tools/android-ndk-r26d}"
 BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 # Varian (satu source, dua APK; v1.6 = Mz Local Agent, keyboard + chat local background):
@@ -18,9 +18,9 @@ ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 VARIANT="${VARIANT:-mz}"
 case "$VARIANT" in
   legacy) PKG="com.budi.aichat"; LABEL="AI Chat Semua Mode"; ICON="@drawable/ic_launcher"
-          DEFAULT_OUT="$(pwd)/dist/legacy-export.apk" ;;
+          DEFAULT_OUT="$HOME/workspace/your_files/ai-chat-apk/1-update-lama-ekspor-v0.8.apk" ;;
   mz)     PKG="com.mz.agent"; LABEL="Mz Local Agent"; ICON="@mipmap/ic_launcher"
-          DEFAULT_OUT="$(pwd)/dist/MzLocalAgent-v1.6.apk" ;;
+          DEFAULT_OUT="$HOME/workspace/your_files/ai-chat-apk/MzLocalAgent-v1.8.6.apk" ;;
   *) echo "VARIANT tidak dikenal: $VARIANT (legacy|mz)"; exit 1 ;;
 esac
 OUT="${OUT:-$DEFAULT_OUT}"
@@ -64,14 +64,17 @@ rm -rf build/res-compiled && mkdir -p build/res-compiled
 echo "== javac =="
 rm -rf build/classes && mkdir -p build/classes
 find src -name '*.java' > build/sources.txt
+SHERPA_JAR="third_party/sherpa-onnx/sherpa-onnx-2.0.4-classes.jar"
+KOTLIN_JAR="third_party/sherpa-onnx/kotlin-stdlib-2.0.21.jar"
 "$JAVA_HOME/bin/javac" --release 11 -encoding UTF-8 \
-  -classpath "$ANDROID_JAR" -d build/classes @build/sources.txt
+  -classpath "$ANDROID_JAR:$SHERPA_JAR:$KOTLIN_JAR" -d build/classes @build/sources.txt
 
 echo "== d8 =="
 rm -rf build/dex && mkdir -p build/dex
 # shellcheck disable=SC2046
 "$BT/d8" --release --min-api 26 --lib "$ANDROID_JAR" \
-  --output build/dex $(find build/classes -name '*.class')
+  --output build/dex $(find build/classes -name '*.class') \
+  "$SHERPA_JAR" "$KOTLIN_JAR"
 
 echo "== paket APK =="
 cp build/unsigned.apk build/packaged.apk
@@ -79,8 +82,12 @@ cp build/unsigned.apk build/packaged.apk
 if ls native-libs/arm64-v8a/*.so >/dev/null 2>&1; then
   mkdir -p build/lib/arm64-v8a
   cp native-libs/arm64-v8a/*.so build/lib/arm64-v8a/
+  # Mesin TTS Piper: sherpa-onnx v2.0.4 (Apache-2.0) + ONNX Runtime
+  # statis, arm64 saja. extractNativeLibs=true, jadi .so boleh
+  # terkompresi di APK agar ukuran tidak membengkak 26 MB.
+  cp third_party/sherpa-onnx/jni/arm64-v8a/libsherpa-onnx-jni.so build/lib/arm64-v8a/
   for so in build/lib/arm64-v8a/*.so; do echo "   + lib/arm64-v8a/$(basename "$so")"; done
-  (cd build && zip -q -0 packaged.apk lib/arm64-v8a/*.so)
+  (cd build && zip -q packaged.apk lib/arm64-v8a/*.so)
 else
   echo "   (tanpa library native: mode Local Offline tidak aktif di build ini)"
 fi
