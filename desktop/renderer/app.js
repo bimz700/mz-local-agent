@@ -20,6 +20,30 @@ const fmtEta = sec => sec >= 3600 ? Math.floor(sec/3600)+'j '+Math.round(sec%360
 const conv = () => S.convs.conversations.find(c => c.id === activeId);
 function persistConvs() { S.convs.active_id = activeId; window.mz.saveConvs(S.convs); }
 function persistSettings() { window.mz.saveSettings(S.settings); }
+// Dialog dalam aplikasi (bukan prompt/confirm native Electron yang di Windows
+// bisa mencuri fokus jendela sehingga composer terasa tidak bisa diketik).
+let dlgResolve = null;
+function showDlg({ title, msg, inputValue, okText }) {
+  return new Promise(resolve => {
+    dlgResolve = resolve;
+    $('dlgTitle').textContent = title || 'Mz Local Agent';
+    $('dlgMsg').textContent = msg || '';
+    const inp = $('dlgInput');
+    inp.classList.toggle('hidden', inputValue === undefined);
+    if (inputValue !== undefined) inp.value = inputValue;
+    $('dlgOk').textContent = okText || 'OK';
+    $('dlgCancel').textContent = lang === 'id' ? 'Batal' : 'Cancel';
+    $('dlg').classList.remove('hidden');
+    setTimeout(() => (inputValue !== undefined ? inp : $('dlgOk')).focus(), 30);
+  });
+}
+function endDlg(val) { $('dlg').classList.add('hidden'); const r = dlgResolve; dlgResolve = null; focusInput(); if (r) r(val); }
+$('dlgOk').onclick = () => endDlg($('dlgInput').classList.contains('hidden') ? true : $('dlgInput').value);
+$('dlgCancel').onclick = () => endDlg($('dlgInput').classList.contains('hidden') ? false : null);
+$('dlgInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('dlgOk').click(); if (e.key === 'Escape') $('dlgCancel').click(); });
+const askConfirm = msg => showDlg({ msg });
+const askText = (title, value) => showDlg({ title, inputValue: value || '' });
+function focusInput() { const el = $('input'); if (el && $('panel').classList.contains('hidden')) setTimeout(() => el.focus(), 30); }
 function mode() { return S.settings.ints.mode === 1 ? 'local' : 'cloud'; }
 function modeLabel() {
   if (mode() === 'local') { const d = S.downloaded.find(x => x.file === S.settings.strings.local_model); return 'Local · ' + (d ? d.name.replace(/ Q4_K_M| TQ2_0/g,'') : '—'); }
@@ -28,8 +52,8 @@ function modeLabel() {
 function renderSidebar() {
   const q = $('search').value.toLowerCase();
   $('convList').innerHTML = [...S.convs.conversations].sort((a,b)=>b.updated-a.updated)
-    .filter(c => !q || c.title.toLowerCase().includes(q) || c.messages.some(m=>m.content.toLowerCase().includes(q)))
-    .map(c => `<div class="conv ${c.id===activeId?'active':''}" data-id="${c.id}"><b>${c.id===activeId?'<span class="dot">●</span> ':''}${esc(c.title)}</b><small>${esc(c.messages[c.messages.length-1]?.content || '')}</small><button class="convMenuBtn" data-convmenu="${c.id}" title="⋯">⋯</button></div>`).join('');
+    .filter(c => !q || String(c.title||'').toLowerCase().includes(q) || (c.messages||[]).some(m=>String(m.content||'').toLowerCase().includes(q)))
+    .map(c => `<div class="conv ${c.id===activeId?'active':''}" data-id="${c.id}"><b>${c.id===activeId?'<span class="dot">●</span> ':''}${esc(c.title)}</b><small>${esc(c.messages?.[c.messages.length-1]?.content || '')}</small><button class="convMenuBtn" data-convmenu="${c.id}" title="⋯">⋯</button></div>`).join('');
   document.querySelectorAll('.conv').forEach(el => el.onclick = e => { if (e.target.closest('[data-convmenu]')) return; activeId = el.dataset.id; persistConvs(); renderAll(); });
   document.querySelectorAll('[data-convmenu]').forEach(b => b.onclick = e => { e.stopPropagation(); convMenu(b.dataset.convmenu, b); });
   $('sideNav').innerHTML = [['models',t('models') + (S.downloaded.length ? ' · ' + S.downloaded.length : ''),'navMain'],['settings',t('settings'),''],['media',t('media'),''],['backup',t('backup'),''],['credit',t('credit'),'']]
@@ -87,6 +111,7 @@ async function send() {
   if (r.error) answer += (answer ? '\n' : '') + '[Error: ' + r.error + ']';
   if (answer) c.messages.push({ role: 'assistant', content: answer, ts: Date.now() });
   c.updated = Date.now(); persistConvs(); renderAll();
+  focusInput();
   if (fileAttach && answer.includes('===FILE-REVISI-MULAI===')) showDiff(fileAttach, answer);
 }
 function showDiff(fileAttach, answer) {
@@ -125,12 +150,12 @@ function convMenu(id, anchor) {
   const c = S.convs.conversations.find(x => x.id === id); if (!c) return;
   showCtxMenu(anchor, [
     ['open', idn ? 'Buka' : 'Open', () => { activeId = id; persistConvs(); renderAll(); }],
-    ['rename', idn ? 'Ganti nama' : 'Rename', () => {
-      const name = prompt(idn ? 'Ganti nama percakapan' : 'Rename conversation', c.title);
+    ['rename', idn ? 'Ganti nama' : 'Rename', async () => {
+      const name = await askText(idn ? 'Ganti nama percakapan' : 'Rename conversation', c.title);
       if (name && name.trim()) { c.title = name.trim().slice(0, 80); c.updated = Date.now(); persistConvs(); renderAll(); }
     }],
-    ['del', idn ? 'Hapus percakapan' : 'Delete conversation', () => {
-      if (!confirm((idn ? 'Hapus percakapan ini?\n\n' : 'Delete this conversation?\n\n') + c.title)) return;
+    ['del', idn ? 'Hapus percakapan' : 'Delete conversation', async () => {
+      if (!await askConfirm((idn ? 'Hapus percakapan ini?\n\n' : 'Delete this conversation?\n\n') + c.title)) return;
       S.convs.conversations = S.convs.conversations.filter(x => x.id !== id);
       if (activeId === id) activeId = S.convs.conversations[0]?.id || '';
       persistConvs(); if (!activeId) newChat(); else renderAll();
@@ -144,8 +169,8 @@ function msgMenu(idx, anchor) {
     ['copy', idn ? 'Salin pesan' : 'Copy message', async () => {
       try { await navigator.clipboard.writeText(c.messages[idx].content); $('status').textContent = idn ? 'Pesan disalin.' : 'Message copied.'; } catch {}
     }],
-    ['del', idn ? 'Hapus pesan' : 'Delete message', () => {
-      if (!confirm(idn ? 'Hapus pesan ini?' : 'Delete this message?')) return;
+    ['del', idn ? 'Hapus pesan' : 'Delete message', async () => {
+      if (!await askConfirm(idn ? 'Hapus pesan ini?' : 'Delete this message?')) return;
       c.messages.splice(idx, 1); c.updated = Date.now(); persistConvs(); renderAll();
     }],
   ]);
@@ -153,9 +178,11 @@ function msgMenu(idx, anchor) {
 
 // ---------- panel ----------
 function openPanelHtml(title, html) { $('panelTitle').textContent = title; $('panelBody').innerHTML = html; $('panel').classList.remove('hidden'); }
-function closePanel() { $('panel').classList.add('hidden'); }
+function closePanel() { $('panel').classList.add('hidden'); $('ctxMenu').classList.add('hidden'); $('modeMenu').classList.add('hidden'); $('attachMenu').classList.add('hidden'); focusInput(); }
 $('panelClose').onclick = closePanel;
 $('panel').onclick = e => { if (e.target === $('panel')) closePanel(); };
+const imgProv = () => (S.imageProviders || []).find(p => p.id === S.settings.strings.media_image_provider) || (S.imageProviders || [])[0];
+const imgModelVal = p => S.settings.strings['media_img_model_' + p.id] || (p.id === 'openrouter' ? S.settings.strings.media_image_model : '') || p.model;
 const field = (label, inner) => `<div class="field"><label>${label}</label>${inner}</div>`;
 
 function openPanel(kind) {
@@ -197,8 +224,14 @@ function openPanel(kind) {
         ${field('Temperature (0–2, default 0.7)', `<div class="row"><input type="range" id="tempRange" min="0" max="2" step="0.05" style="flex:1" value="${esc(S.settings.strings.temperature || '0.7')}"><input id="temp" style="width:90px" value="${esc(S.settings.strings.temperature || '0.7')}"></div>`)}
         ${field(id?'Max tokens jawaban cloud (0 = bawaan provider)':'Cloud reply max tokens (0 = provider default)', `<input id="maxTokens" type="number" min="0" value="${esc(S.settings.strings.max_tokens || '0')}">`)}
       </div>
-      <div class="section"><h3>Media</h3>
-        ${field(id?'Model gambar OpenRouter':'OpenRouter image model', `<input id="mediaImgModel" value="${esc(S.settings.strings.media_image_model || 'google/gemini-2.5-flash-image')}">`)}
+      <div class="section"><h3>Media — ${id?'Gambar':'Image'}</h3>
+        ${field(id?'Provider gambar':'Image provider', `<select id="mediaImgProvider">${(S.imageProviders||[]).map(p=>`<option value="${p.id}" ${p.id===(S.settings.strings.media_image_provider||'openrouter')?'selected':''}>${p.name}</option>`).join('')}</select>`)}
+        <p class="muted">${esc(imgProv()?.note || '')} ${id?'Generate gambar berbayar mengikuti provider; API key milikmu sendiri.':'Image generation is paid per provider; use your own API key.'}</p>
+        ${field(id?'Model gambar':'Image model', `<input id="mediaImgModel" value="${esc(imgModelVal(imgProv()))}">`)}
+        <div id="mediaImgBaseRow" class="${imgProv()?.id==='custom'?'':'hidden'}">${field('Base URL (Custom)', `<input id="mediaImgBase" placeholder="https://…/v1" value="${esc(S.settings.strings.media_img_base_custom || '')}">`)}</div>
+        ${field(`API key ${esc(imgProv()?.name || '')}${S.hasKeys[imgProv()?.secret] ? ' · '+(id?'tersimpan':'saved') : ''}`, `<input id="mediaImgKey" type="password" placeholder="${S.hasKeys[imgProv()?.secret]?'••••••••':'API key provider gambar'}">
+          <label class="checkRow"><input type="checkbox" id="showImgKey"> ${id?'Tampilkan API key':'Show API key'}</label>
+          ${S.hasKeys[imgProv()?.secret] ? `<button id="delImgKey">${id?'Hapus API key gambar':'Delete image key'}</button>` : ''}`)}
         ${field('Endpoint video fal.ai', `<input id="mediaFalEndpoint" value="${esc(S.settings.strings.media_fal_endpoint || 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video')}">`)}
         ${field(`API key fal.ai (video)${S.hasKeys.fal_apikey ? ' · '+(id?'tersimpan':'saved') : ''}`, `<input id="falkey" type="password" placeholder="${S.hasKeys.fal_apikey?'••••••••':''}">
           <label class="checkRow"><input type="checkbox" id="showFal"> ${id?'Tampilkan API key':'Show API key'}</label>
@@ -223,7 +256,10 @@ function openPanel(kind) {
       S.settings.strings.system = $('system').value;
       S.settings.strings.temperature = $('temp').value.trim() || '0.7';
       S.settings.strings.max_tokens = String(Math.max(0, parseInt($('maxTokens').value, 10) || 0));
-      S.settings.strings.media_image_model = $('mediaImgModel').value.trim();
+      S.settings.strings.media_image_provider = $('mediaImgProvider').value;
+      S.settings.strings['media_img_model_' + $('mediaImgProvider').value] = $('mediaImgModel').value.trim();
+      if ($('mediaImgProvider').value === 'openrouter') S.settings.strings.media_image_model = $('mediaImgModel').value.trim();
+      S.settings.strings.media_img_base_custom = $('mediaImgBase').value.trim();
       S.settings.strings.media_fal_endpoint = $('mediaFalEndpoint').value.trim();
     };
     document.querySelectorAll('[data-uilang]').forEach(b => b.onclick = () => {
@@ -233,6 +269,10 @@ function openPanel(kind) {
     $('resetBase').onclick = () => { $('base').value = S.presets[S.settings.ints.preset].base; };
     $('showKey').onchange = () => { $('apikey').type = $('showKey').checked ? 'text' : 'password'; };
     $('showFal').onchange = () => { $('falkey').type = $('showFal').checked ? 'text' : 'password'; };
+    $('mediaImgProvider').onchange = () => { collect(); S.settings.strings.media_image_provider = $('mediaImgProvider').value; persistSettings(); openPanel('settings'); };
+    $('showImgKey').onchange = () => { $('mediaImgKey').type = $('showImgKey').checked ? 'text' : 'password'; };
+    const delImgKey = $('delImgKey'); if (delImgKey) delImgKey.onclick = async () => {
+      await window.mz.setSecret(imgProv().secret, ''); S.hasKeys[imgProv().secret] = false; openPanel('settings'); };
     const delKey = $('delKey'); if (delKey) delKey.onclick = async () => {
       await window.mz.setSecret('apikey_' + S.settings.ints.preset, ''); S.hasKeys['apikey_' + S.settings.ints.preset] = false; openPanel('settings');
     };
@@ -275,6 +315,7 @@ function openPanel(kind) {
       const idx = S.settings.ints.preset;
       if ($('apikey').value) { await window.mz.setSecret('apikey_'+idx, $('apikey').value); S.hasKeys['apikey_'+idx] = true; }
       if ($('falkey').value) { await window.mz.setSecret('fal_apikey', $('falkey').value); S.hasKeys.fal_apikey = true; }
+      if ($('mediaImgKey').value) { await window.mz.setSecret(imgProv().secret, $('mediaImgKey').value); S.hasKeys[imgProv().secret] = true; }
       persistSettings(); applyLang(); renderAll();
       $('saveStat').className = 'statusOk'; $('saveStat').textContent = id ? 'Pengaturan tersimpan.' : 'Settings saved.';
       setTimeout(closePanel, 600);
@@ -344,15 +385,15 @@ function openPanel(kind) {
       const m = S.catalog.find(x => x.id === b.dataset.id);
       if (b.dataset.act === 'start') { dlState[m.id] = { done: dlState[m.id]?.done || 0, paused: false }; window.mz.downloadStart(m.id); openPanel('models'); }
       if (b.dataset.act === 'pause') { if (dlState[m.id]) dlState[m.id].paused = true; window.mz.downloadPause(m.id); openPanel('models'); }
-      if (b.dataset.act === 'cancel') { if (!confirm((id?'Batalkan download dan hapus file sebagian ':'Cancel download and delete partial file ') + m.name + '?')) return;
+      if (b.dataset.act === 'cancel') { if (!await askConfirm((id?'Batalkan download dan hapus file sebagian ':'Cancel download and delete partial file ') + m.name + '?')) return;
         window.mz.downloadCancel(m.id); delete dlState[m.id]; setTimeout(refresh, 400); }
       if (b.dataset.act === 'use') { S.settings.strings.local_model = m.file; S.settings.ints.mode = 1; persistSettings(); renderAll(); openPanel('models'); }
-      if (b.dataset.act === 'del') { if (!confirm((id?'Hapus model ':'Delete model ') + m.name + '?')) return;
+      if (b.dataset.act === 'del') { if (!await askConfirm((id?'Hapus model ':'Delete model ') + m.name + '?')) return;
         await window.mz.modelDelete(m.file);
         if (S.settings.strings.local_model === m.file) { S.settings.strings.local_model = ''; if (mode()==='local') S.settings.ints.mode = 0; persistSettings(); }
         refresh(); }
       if (b.dataset.act === 'usefile') { S.settings.strings.local_model = b.dataset.file; S.settings.ints.mode = 1; persistSettings(); renderAll(); openPanel('models'); }
-      if (b.dataset.act === 'delfile') { if (!confirm((id?'Hapus model ':'Delete model ') + b.dataset.file + '?')) return;
+      if (b.dataset.act === 'delfile') { if (!await askConfirm((id?'Hapus model ':'Delete model ') + b.dataset.file + '?')) return;
         await window.mz.modelDelete(b.dataset.file);
         if (S.settings.strings.local_model === b.dataset.file) { S.settings.strings.local_model = ''; if (mode()==='local') S.settings.ints.mode = 0; persistSettings(); }
         refresh(); }
@@ -379,7 +420,12 @@ function openPanel(kind) {
       <div id="imgCfg">
         <h3>${id?'Gambar':'Image'}</h3>
         <div class="section">
-          ${field(id?'Model gambar OpenRouter':'OpenRouter image model', `<input id="mediaImgModel" value="${esc(S.settings.strings.media_image_model || 'google/gemini-2.5-flash-image')}">`)}
+          ${field(id?'Provider gambar':'Image provider', `<select id="mediaImgProvider">${(S.imageProviders||[]).map(p=>`<option value="${p.id}" ${p.id===(S.settings.strings.media_image_provider||'openrouter')?'selected':''}>${p.name}</option>`).join('')}</select>`)}
+          <p class="muted" id="mediaProvNote">${esc(imgProv()?.note || '')}</p>
+          ${field(id?'Model gambar':'Image model', `<input id="mediaImgModel" value="${esc(imgModelVal(imgProv()))}">`)}
+          <div id="mediaImgBaseRow" class="${imgProv()?.id==='custom'?'':'hidden'}">${field('Base URL (Custom)', `<input id="mediaImgBase" placeholder="https://…/v1" value="${esc(S.settings.strings.media_img_base_custom || '')}">`)}</div>
+          ${field(`API key ${esc(imgProv()?.name || '')}${S.hasKeys[imgProv()?.secret] ? ' · '+(id?'tersimpan':'saved') : ''}`, `<input id="mediaImgKey" type="password" placeholder="${S.hasKeys[imgProv()?.secret]?'••••••••':'API key provider gambar'}">
+            <label class="checkRow"><input type="checkbox" id="showImgKey"> ${id?'Tampilkan API key':'Show API key'}</label>`)}
           ${field(id?'Rasio gambar':'Image ratio', sel('mediaRatio', ratios, S.settings.strings.media_ratio || '1:1'))}
         </div>
       </div>
@@ -411,7 +457,7 @@ function openPanel(kind) {
       <h3>${id?'Galeri hasil media':'Media gallery'}</h3>
       <div id="gallery"></div>`);
     const desc = () => $('mediaDesc').textContent = tab === 'img'
-      ? (id ? 'Buat gambar baru dari prompt lewat OpenRouter.' : 'Create a new image from a prompt via OpenRouter.')
+      ? (id ? 'Buat gambar baru dari prompt lewat provider gambar pilihanmu.' : 'Create a new image from a prompt via your chosen image provider.')
       : tab === 'edit' ? (id ? 'Ubah gambar yang sudah ada: pilih gambar sumber, lalu tulis perintah editnya.' : 'Edit an existing image: choose a source, then write the edit instruction.')
       : (id ? 'Buat video dari prompt (atau gambar sumber) lewat fal.ai.' : 'Create a video from a prompt (or source image) via fal.ai.');
     const srcHint = () => { $('srcName').textContent = src ? src.name
@@ -432,7 +478,7 @@ function openPanel(kind) {
         if (b.dataset.g === 'open') window.mz.playMedia(b.dataset.f);
         if (b.dataset.g === 'save') window.mz.saveMediaAs(b.dataset.f);
         if (b.dataset.g === 'share') { await window.mz.shareMedia(b.dataset.f); $('mediaStat').textContent = id?'Path file disalin, folder dibuka.':'File path copied, folder opened.'; }
-        if (b.dataset.g === 'del') { if (confirm((id?'Hapus ':'Delete ') + b.dataset.f + '?')) { S.media = await window.mz.deleteMedia(b.dataset.f); renderGallery(); } }
+        if (b.dataset.g === 'del') { if (await askConfirm((id?'Hapus ':'Delete ') + b.dataset.f + '?')) { S.media = await window.mz.deleteMedia(b.dataset.f); renderGallery(); } }
       });
     };
     const setTab = k => { tab = k;
@@ -447,6 +493,12 @@ function openPanel(kind) {
       $('srcPreview').src = p.dataUrl; $('srcPreview').classList.remove('hidden'); } };
     $('clearSrc').onclick = () => { src = null; srcHint(); $('srcPreview').classList.add('hidden'); };
     $('showMediaFal').onchange = () => { $('mediaFalKey').type = $('showMediaFal').checked ? 'text' : 'password'; };
+    $('showImgKey').onchange = () => { $('mediaImgKey').type = $('showImgKey').checked ? 'text' : 'password'; };
+    $('mediaImgProvider').onchange = () => {
+      S.settings.strings.media_image_provider = $('mediaImgProvider').value;
+      S.settings.strings['media_img_model_' + $('mediaImgProvider').value] = $('mediaImgModel').value.trim();
+      persistSettings(); openPanel('media');
+    };
     $('saveGallery').onclick = () => { if (lastFile) window.mz.saveMediaAs(lastFile); };
     $('shareMedia').onclick = async () => { if (lastFile) { await window.mz.shareMedia(lastFile);
       $('mediaStat').textContent = id?'Path file disalin, folder dibuka.':'File path copied, folder opened.'; } };
@@ -456,16 +508,19 @@ function openPanel(kind) {
       if (!prompt) { $('mediaStat').textContent = id?'Prompt masih kosong.':'Prompt is empty.'; return; }
       if (tab === 'edit' && !src) { $('mediaStat').textContent = id?'Pilih gambar sumber dulu, wajib untuk Edit.':'Choose a source image first, required for Edit.'; return; }
       S.settings.bools.media_cost_confirm = $('costConfirm').checked;
-      S.settings.strings.media_image_model = $('mediaImgModel').value.trim();
+      S.settings.strings.media_image_provider = $('mediaImgProvider').value;
+      S.settings.strings['media_img_model_' + $('mediaImgProvider').value] = $('mediaImgModel').value.trim();
+      if ($('mediaImgProvider').value === 'openrouter') S.settings.strings.media_image_model = $('mediaImgModel').value.trim();
+      S.settings.strings.media_img_base_custom = $('mediaImgBase').value.trim();
       S.settings.strings.media_ratio = $('mediaRatio').value;
       S.settings.strings.media_fal_endpoint = $('mediaFalEndpoint').value.trim();
       S.settings.strings.media_video_duration = $('mediaDuration').value;
       S.settings.strings.media_video_ratio = $('mediaVidRatio').value;
       S.settings.strings.media_fal_extra = $('mediaFalExtra').value.trim();
       persistSettings();
-      if ($('costConfirm').checked && !confirm(id
-        ? 'Generate media memakai API key OpenRouter/fal.ai milikmu dan bisa berbayar. Lanjut?'
-        : 'Media generation uses your own OpenRouter/fal.ai keys and may cost money. Continue?')) return;
+      if ($('costConfirm').checked && !await askConfirm(id
+        ? 'Generate media memakai API key provider pilihanmu (gambar) / fal.ai (video) dan bisa berbayar. Lanjut?'
+        : 'Media generation uses your own image provider / fal.ai keys and may cost money. Continue?')) return;
       $('mediaGo').disabled = true; $('mediaStat').className = 'muted';
       $('mediaStat').textContent = tab === 'vid' ? (id?'Mengirim ke fal.ai…':'Submitting to fal.ai…') : t('typing');
       try {
@@ -478,8 +533,10 @@ function openPanel(kind) {
           $('mediaOut').innerHTML = `<p>${esc(r.file)}</p>`;
           $('playVideo').disabled = false;
         } else {
+          if ($('mediaImgKey').value) { await window.mz.setSecret(imgProv().secret, $('mediaImgKey').value); S.hasKeys[imgProv().secret] = true; }
           const r = await window.mz.mediaImage({ prompt, imageDataUrl: tab === 'edit' ? src.dataUrl : null,
-            model: S.settings.strings.media_image_model, ratio: S.settings.strings.media_ratio });
+            provider: S.settings.strings.media_image_provider,
+            model: $('mediaImgModel').value.trim(), base: $('mediaImgBase').value.trim(), ratio: S.settings.strings.media_ratio });
           lastFile = r.file; S.media = r.media;
           $('mediaOut').innerHTML = `<img class="preview" src="${r.dataUrl}"><p class="muted">${esc(r.file)}${r.text ? ' · ' + esc(r.text) : ''}</p>`;
           $('playVideo').disabled = true;
@@ -523,7 +580,7 @@ function openPanel(kind) {
       <div>Bima Aldyansyah — ${lang==='id'?'pembuat & pemilik':'creator & owner'}</div>
       <div>Muse (Meta AI) — ${lang==='id'?'kontributor / pengembang bersama':'contributor / co-developer'}</div>
       <h3>${lang==='id'?'Teknologi':'Technology'}</h3>
-      <p class="muted">llama.cpp (MIT) · model katalog dari pembuatnya via Hugging Face (Qwen/Alibaba, Llama/Meta, Gemma/Google, Phi/Microsoft, DeepSeek, Dolphin/Cognitive Computations, abliterated mradermacher, Muse-Glimmer 0bserverx) · OpenRouter · fal.ai · Ollama · LM Studio. Model dan layanan pihak ketiga milik pemiliknya masing-masing dan tunduk pada lisensi/ketentuan mereka; API key dan saldo milik pengguna.</p>
+      <p class="muted">llama.cpp (MIT) · model katalog dari pembuatnya via Hugging Face (Qwen/Alibaba, Llama/Meta, Gemma/Google, Phi/Microsoft, DeepSeek, Dolphin/Cognitive Computations, abliterated mradermacher, Muse-Glimmer 0bserverx) · OpenRouter · OpenAI · fal.ai · Stability AI · Replicate · Together AI · Ollama · LM Studio. Model dan layanan pihak ketiga milik pemiliknya masing-masing dan tunduk pada lisensi/ketentuan mereka; API key dan saldo milik pengguna.</p>
       <p class="muted">Lisensi MIT · com.mz.agent</p>`);
     document.querySelectorAll('[data-url]').forEach(a => a.onclick = () => window.mz.openExternal(a.dataset.url));
   }
@@ -566,6 +623,20 @@ $('attachBtn').onclick = () => {
 };
 function clearAttach() { attach = null; $('attachBar').innerHTML = ''; }
 $('sendBtn').onclick = send;
+$('composer').addEventListener('click', e => { if (!e.target.closest('button')) $('input').focus(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (!$('dlg').classList.contains('hidden')) { $('dlgCancel').click(); return; }
+    if (!$('panel').classList.contains('hidden')) { closePanel(); return; }
+    $('ctxMenu').classList.add('hidden'); $('modeMenu').classList.add('hidden'); $('attachMenu').classList.add('hidden'); focusInput(); return;
+  }
+  // Ketikan saat fokus hilang (mis. setelah dialog/menu) diarahkan ke composer.
+  const tag = (document.activeElement || {}).tagName;
+  if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey &&
+      $('panel').classList.contains('hidden') && $('dlg').classList.contains('hidden') &&
+      !['INPUT','TEXTAREA','SELECT'].includes(tag)) $('input').focus();
+});
+window.addEventListener('focus', () => focusInput());
 $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 $('input').addEventListener('input', () => { const el = $('input'); el.style.height = 'auto'; el.style.height = Math.min(160, el.scrollHeight) + 'px'; });
 $('newChat').onclick = newChat;
@@ -588,10 +659,11 @@ function applyLang() {
   $('topModels').textContent = t('models'); $('topSettings').textContent = t('settings'); $('newChat').textContent = t('newChat'); $('search').placeholder = t('search'); $('input').placeholder = t('input');
 }
 (async () => {
-  S = await window.mz.getState();
+  try { S = await window.mz.getState(); }
+  catch (e) { document.body.innerHTML = '<div style="padding:32px"><h2>Mz Local Agent gagal memuat data</h2><p>' + esc(e.message) + '</p><p>Tutup lalu buka lagi aplikasi. Log: startup.log di folder data aplikasi.</p></div>'; return; }
   $('ver').textContent = 'v' + S.version + ' · Desktop';
   applyLang();
   dlState = S.partials || {};
   activeId = S.convs.active_id || S.convs.conversations[0]?.id || '';
-  if (!activeId) newChat(); else renderAll();
+  if (!activeId) newChat(); else { renderAll(); focusInput(); }
 })();
