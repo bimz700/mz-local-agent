@@ -1,13 +1,13 @@
 # Mz Local Agent v1.7
 
-Rilis baru berisi APK Android dan installer desktop Windows/Linux/macOS.
+Rilis baru berisi APK Android dan installer desktop Windows.
 
 ## Android — MzLocalAgent-v1.7.apk
 
 - Perbaikan kolom pesan: kolom tulis pesan yang sebelumnya tidak bisa
   digunakan kini berfungsi normal lagi.
 
-## Desktop — v1.7.0 (Windows / Linux / macOS)
+## Desktop — Windows
 
 - **Kelola Model** kini jelas di sidebar dan topbar: katalog 14 model local
   (termasuk Uncensored) dengan rating/ukuran/RAM, status tiap model
@@ -38,7 +38,7 @@ Rilis baru berisi APK Android dan installer desktop Windows/Linux/macOS.
 - Backup kompatibel dua arah Android ↔ Desktop (percakapan, pengaturan
   non-rahasia, model, galeri; tanpa API key).
 - Installer desktop belum ditandatangani sertifikat berbayar, jadi
-  SmartScreen/Gatekeeper mungkin menampilkan peringatan saat pertama dibuka.
+  SmartScreen mungkin menampilkan peringatan saat pertama dibuka.
 - Syarat Android: Android 8.0+, CPU 64-bit arm64.
 
 Dibuat oleh Bima Aldyansyah bersama Muse (Meta AI).
