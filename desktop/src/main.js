@@ -1,6 +1,6 @@
 // Mz Local Agent Desktop — main process (Electron).
 // Dibuat oleh Bima Aldyansyah bersama Muse (Meta AI). Lisensi MIT.
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Notification, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Notification, Menu, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -24,6 +24,7 @@ const PRESETS = [
 const SET_STR = ['system','temperature','local_model','agent_mode','agent_tasks','media_image_model','media_fal_endpoint','conv_active_id','ui_language',
   ...Array.from({length:8},(_,i)=>'base_'+i), ...Array.from({length:8},(_,i)=>'model_'+i)];
 const SET_INT = ['mode','preset','local_answer_length'];
+const LOCAL_STR = ['max_tokens','media_ratio','media_video_duration','media_video_ratio','media_fal_extra']; // khusus desktop, tidak ikut backup Android
 const SET_BOOL = ['dl_wifi_only','agent_battery_override','media_cost_confirm'];
 
 let win = null;
@@ -39,10 +40,10 @@ function writeJson(f, v) { fs.mkdirSync(path.dirname(f), { recursive: true }); c
 
 function loadSettings() {
   const s = readJson(setFile(), null);
-  const d = { strings: { temperature: '0.7', ui_language: 'auto', media_image_model: 'google/gemini-2.5-flash-image', media_fal_endpoint: 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video' },
+  const d = { strings: { temperature: '0.7', max_tokens: '0', ui_language: 'auto', media_image_model: 'google/gemini-2.5-flash-image', media_fal_endpoint: 'fal-ai/kling-video/v2.5-turbo/pro/text-to-video', media_ratio: '1:1', media_video_duration: '5', media_video_ratio: '16:9', media_fal_extra: '' },
               ints: { mode: 0, preset: 0, local_answer_length: 1 }, bools: { media_cost_confirm: true } };
   if (!s) return d;
-  for (const k of SET_STR) if (typeof s.strings?.[k] === 'string') d.strings[k] = s.strings[k];
+  for (const k of [...SET_STR, ...LOCAL_STR]) if (typeof s.strings?.[k] === 'string') d.strings[k] = s.strings[k];
   for (const k of SET_INT) if (Number.isFinite(s.ints?.[k])) d.ints[k] = s.ints[k];
   for (const k of SET_BOOL) if (typeof s.bools?.[k] === 'boolean') d.bools[k] = s.bools[k];
   return d;
@@ -81,6 +82,32 @@ function downloadedModels() {
   for (const m of CATALOG) if (files.includes(m.file)) out.push({ file: m.file, name: m.name, size: fs.statSync(path.join(modelsDir(), m.file)).size, catalogId: m.id });
   for (const f of files) if (!CATALOG.some(m => m.file === f)) out.push({ file: f, name: f, size: fs.statSync(path.join(modelsDir(), f)).size, catalogId: null });
   return out;
+}
+function partialDownloads() {
+  const out = {};
+  try {
+    for (const f of fs.readdirSync(modelsDir())) {
+      if (!f.endsWith('.gguf.part.meta.json')) continue;
+      const file = f.replace(/\.part\.meta\.json$/, '');
+      const m = CATALOG.find(x => x.file === file); if (!m) continue;
+      const meta = readJson(path.join(modelsDir(), f), null);
+      if (!meta || !Array.isArray(meta.segs)) continue;
+      const done = meta.segs.reduce((a, sg) => a + (sg.done || 0), 0);
+      if (done > 0 && done < m.size) out[m.id] = { done, size: m.size, paused: !downloads.has(m.id) };
+    }
+  } catch {}
+  for (const [id, st] of downloads) {
+    const done = st.meta.segs.reduce((a, sg) => a + sg.done, 0);
+    out[id] = { done, size: st.model.size, paused: st.paused };
+  }
+  return out;
+}
+function modelsStorage() {
+  let total = 0, count = 0;
+  try { for (const f of fs.readdirSync(modelsDir())) { const fp = path.join(modelsDir(), f);
+    if (fs.statSync(fp).isFile()) { total += fs.statSync(fp).size; if (f.endsWith('.gguf')) count++; } } } catch {}
+  let free = 0; try { const st = fs.statfsSync(modelsDir()); free = st.bavail * st.bsize; } catch {}
+  return { dir: modelsDir(), totalSize: total, count, freeSize: free };
 }
 function normalizeBase(u) {
   u = (u || '').trim().replace(/\/+$/, '');
@@ -203,7 +230,7 @@ async function startDownload(model) {
     const done = meta.segs.reduce((a, s) => a + s.done, 0);
     const dt = (Date.now() - st.started) / 1000;
     const speed = dt > 0.5 ? (done - st.bytesAtStart) / dt : 0;
-    send('download-progress', { id: model.id, done, size: model.size, speed, paused: st.paused });
+    send('download-progress', { id: model.id, done, size: model.size, speed, eta: speed > 0 ? Math.round((model.size - done) / speed) : null, paused: st.paused });
   };
   const saveMeta = () => writeJson(metaF, meta);
   const timer = setInterval(() => { saveMeta(); emit(); }, 750);
@@ -323,14 +350,14 @@ async function importBackup() {
 }
 
 // ---------- media ----------
-async function mediaImage({ prompt, imageDataUrl }) {
+async function mediaImage({ prompt, imageDataUrl, model, ratio }) {
   const base = normalizeBase(settings.strings.base_0 || PRESETS[0].base);
   const key = getSecret('apikey_0');
   const content = [{ type: 'text', text: prompt }];
   if (imageDataUrl) content.push({ type: 'image_url', image_url: { url: imageDataUrl } });
   const res = await fetch(base + '/chat/completions', { method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'HTTP-Referer': 'https://aichat.local', 'X-Title': 'Mz Local Agent' },
-    body: JSON.stringify({ model: settings.strings.media_image_model, messages: [{ role: 'user', content }], modalities: ['image', 'text'] }) });
+    body: JSON.stringify({ model: model || settings.strings.media_image_model, messages: [{ role: 'user', content }], modalities: ['image', 'text'], ...(ratio ? { image_config: { aspect_ratio: ratio } } : {}) }) });
   if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 300));
   const j = await res.json();
   const msg = j.choices?.[0]?.message || {};
@@ -339,13 +366,16 @@ async function mediaImage({ prompt, imageDataUrl }) {
   fs.mkdirSync(mediaDir(), { recursive: true });
   const name = 'img-' + Date.now() + '.png';
   fs.writeFileSync(path.join(mediaDir(), name), Buffer.from(url.split(',')[1] || '', 'base64'));
-  return { file: name, dataUrl: url, text: msg.content || '' };
+  return { file: name, path: path.join(mediaDir(), name), dataUrl: url, text: msg.content || '', media: listMedia() };
 }
-async function mediaVideo({ prompt, imageDataUrl }) {
-  const key = getSecret('fal_apikey');
+async function mediaVideo({ prompt, imageDataUrl, endpoint: epOverride, duration, ratio, extra, falKey }) {
+  const key = falKey || getSecret('fal_apikey');
   if (!key) throw new Error('API key fal.ai belum diisi di Pengaturan.');
-  const endpoint = (settings.strings.media_fal_endpoint || '').replace(/^\/+|\/+$/g, '');
+  const endpoint = (epOverride || settings.strings.media_fal_endpoint || '').replace(/^\/+|\/+$/g, '');
   const payload = { prompt }; if (imageDataUrl) payload.image_url = imageDataUrl;
+  if (duration) payload.duration = /^\d+$/.test(String(duration).trim()) ? parseInt(duration, 10) : String(duration).trim();
+  if (ratio) payload.aspect_ratio = ratio;
+  if (extra) { try { Object.assign(payload, JSON.parse(extra)); } catch { throw new Error('JSON tambahan fal tidak valid.'); } }
   const sub = await fetch('https://queue.fal.run/' + endpoint, { method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Key ' + key }, body: JSON.stringify(payload) });
   if (!sub.ok) throw new Error('HTTP ' + sub.status + ': ' + (await sub.text()).slice(0, 300));
@@ -368,28 +398,68 @@ async function mediaVideo({ prompt, imageDataUrl }) {
   const buf = Buffer.from(await (await fetch(url)).arrayBuffer());
   fs.writeFileSync(path.join(mediaDir(), name), buf);
   notifyDone('Mz Local Agent', 'Video selesai dibuat.', '');
-  return { file: name, path: path.join(mediaDir(), name) };
+  return { file: name, path: path.join(mediaDir(), name), media: listMedia() };
 }
 
+function listMedia() {
+  try { return fs.readdirSync(mediaDir()).filter(f => /\.(png|jpe?g|webp|gif|mp4|webm|mov)$/i.test(f))
+    .map(f => { const fp = path.join(mediaDir(), f); const st = fs.statSync(fp);
+      return { file: f, path: fp, size: st.size, mtime: st.mtimeMs, kind: /\.(mp4|webm|mov)$/i.test(f) ? 'video' : 'image' }; })
+    .sort((a, b) => b.mtime - a.mtime); } catch { return []; }
+}
 // ---------- IPC ----------
 function statePayload() {
   return { settings, presets: PRESETS, catalog: CATALOG, downloaded: downloadedModels(),
     convs: loadConvs(), locale: app.getLocale(), version: app.getVersion(),
     hasKeys: Object.fromEntries([...Array(8).keys()].map(i => ['apikey_' + i, !!getSecret('apikey_' + i)]).concat([['fal_apikey', !!getSecret('fal_apikey')]])),
-    backup: backupSummary(), totalRamGb: Math.round(os.totalmem() / 1073741824) };
+    backup: backupSummary(), partials: partialDownloads(), storage: modelsStorage(), media: listMedia(), totalRamGb: Math.round(os.totalmem() / 1073741824) };
 }
 ipcMain.handle('get-state', () => statePayload());
 ipcMain.handle('save-settings', (_e, s) => { settings = s; writeJson(setFile(), settings); return true; });
 ipcMain.handle('set-secret', (_e, k, v) => { setSecret(k, v); return true; });
 ipcMain.handle('save-convs', (_e, c) => { saveConvs(c); return true; });
 ipcMain.handle('open-external', (_e, url) => shell.openExternal(url));
-ipcMain.handle('list-provider-models', async (_e, presetIdx) => {
-  const base = normalizeBase(settings.strings['base_' + presetIdx] || PRESETS[presetIdx].base);
-  const key = getSecret('apikey_' + presetIdx);
-  const res = await fetch(base + '/models', { headers: key ? { Authorization: 'Bearer ' + key } : {} });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  const j = await res.json();
-  return (j.data || []).map(m => m.id).filter(Boolean);
+async function fetchProviderModels(presetIdx, baseOverride, keyOverride) {
+  const base = normalizeBase(baseOverride || settings.strings['base_' + presetIdx] || PRESETS[presetIdx].base);
+  if (!base) throw new Error('Base URL masih kosong.');
+  const key = keyOverride || getSecret('apikey_' + presetIdx);
+  const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const res = await fetch(base + '/models', { headers: key ? { Authorization: 'Bearer ' + key } : {}, signal: ctrl.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 200));
+    const j = await res.json();
+    return { base, models: (j.data || []).map(m => m.id).filter(Boolean) };
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error('Koneksi timeout (20 dtk). Periksa Base URL / jaringan / IP PC untuk LAN.');
+    throw new Error(String(e.message || e));
+  } finally { clearTimeout(to); }
+}
+ipcMain.handle('list-provider-models', async (_e, req) => {
+  const r = typeof req === 'number' ? { presetIdx: req } : (req || {});
+  return (await fetchProviderModels(r.presetIdx, r.base, r.apiKey)).models;
+});
+ipcMain.handle('test-provider', async (_e, req) => {
+  const t0 = Date.now();
+  const r = await fetchProviderModels(req.presetIdx, req.base, req.apiKey);
+  return { ok: true, base: r.base, count: r.models.length, sample: r.models.slice(0, 5), ms: Date.now() - t0 };
+});
+ipcMain.handle('open-models-folder', async () => { fs.mkdirSync(modelsDir(), { recursive: true }); await shell.openPath(modelsDir()); return modelsDir(); });
+ipcMain.handle('import-gguf', async () => {
+  const { filePaths, canceled } = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Model GGUF', extensions: ['gguf'] }] });
+  if (canceled || !filePaths.length) return { ok: false, downloaded: downloadedModels() };
+  fs.mkdirSync(modelsDir(), { recursive: true });
+  const imported = [];
+  for (const src of filePaths) {
+    if (!isGguf(src)) throw new Error(path.basename(src) + ' bukan file GGUF valid.');
+    let dest = path.join(modelsDir(), path.basename(src));
+    if (path.resolve(src) !== path.resolve(dest)) {
+      if (fs.existsSync(dest)) { const ext = path.extname(dest); dest = dest.slice(0, -ext.length) + '-' + Date.now() + ext; }
+      fs.copyFileSync(src, dest);
+    }
+    imported.push(path.basename(dest));
+  }
+  return { ok: true, imported, downloaded: downloadedModels(), storage: modelsStorage() };
 });
 ipcMain.handle('chat-send', async (_e, req) => {
   const { convId, mode, presetIdx, messages, imageDataUrl } = req;
@@ -414,7 +484,8 @@ ipcMain.handle('chat-send', async (_e, req) => {
       const base = normalizeBase(settings.strings['base_' + presetIdx] || PRESETS[presetIdx].base);
       const model = settings.strings['model_' + presetIdx] || PRESETS[presetIdx].model;
       if (!base || !model) throw new Error('Base URL / model provider belum diisi di Pengaturan.');
-      await streamChat({ base, key: getSecret('apikey_' + presetIdx), model, messages: msgs, temperature: temp }, onToken);
+      const mt = parseInt(settings.strings.max_tokens, 10) || 0;
+      await streamChat({ base, key: getSecret('apikey_' + presetIdx), model, messages: msgs, temperature: temp, maxTokens: mt > 0 ? mt : undefined }, onToken);
     }
     send('chat-done', { convId, text: full });
     notifyDone('Mz Local Agent', full.slice(0, 120) || 'Balasan selesai.', convId);
@@ -427,7 +498,11 @@ ipcMain.handle('chat-send', async (_e, req) => {
 });
 ipcMain.handle('chat-stop', () => { if (chatAbort) chatAbort.abort(); return true; });
 ipcMain.handle('download-start', (_e, id) => { const m = CATALOG.find(x => x.id === id); if (m) startDownload(m); return true; });
-ipcMain.handle('download-pause', (_e, id) => { const st = downloads.get(id); if (st) { st.paused = true; st.reqs.forEach(r => r.destroy()); } return true; });
+ipcMain.handle('download-pause', (_e, id) => { const st = downloads.get(id);
+  if (st) { st.paused = true; st.reqs.forEach(r => r.destroy());
+    const done = st.meta.segs.reduce((a, sg) => a + sg.done, 0);
+    send('download-progress', { id, done, size: st.model.size, speed: 0, eta: null, paused: true }); }
+  return true; });
 ipcMain.handle('download-cancel', (_e, id) => {
   const st = downloads.get(id); const m = CATALOG.find(x => x.id === id);
   if (st) { st.cancelled = true; st.reqs.forEach(r => r.destroy()); }
@@ -462,6 +537,26 @@ ipcMain.handle('save-edited-file', async (_e, { filePath, content }) => {
   if (!target) return { ok: false };
   fs.writeFileSync(target, content);
   return { ok: true, path: target };
+});
+ipcMain.handle('list-media', () => listMedia());
+ipcMain.handle('save-media-as', async (_e, file) => {
+  const src = path.join(mediaDir(), path.basename(file || ''));
+  if (!fs.existsSync(src)) throw new Error('File media tidak ditemukan.');
+  const { filePath, canceled } = await dialog.showSaveDialog(win, { defaultPath: path.basename(src) });
+  if (canceled || !filePath) return { ok: false };
+  fs.copyFileSync(src, filePath); return { ok: true, path: filePath };
+});
+ipcMain.handle('share-media', (_e, file) => {
+  const src = path.join(mediaDir(), path.basename(file || ''));
+  clipboard.writeText(src); shell.showItemInFolder(src); return { ok: true, path: src };
+});
+ipcMain.handle('play-media', async (_e, file) => {
+  const src = path.join(mediaDir(), path.basename(file || ''));
+  const err = await shell.openPath(src); if (err) throw new Error(err); return { ok: true };
+});
+ipcMain.handle('delete-media', (_e, file) => {
+  try { fs.unlinkSync(path.join(mediaDir(), path.basename(file || ''))); } catch {}
+  return listMedia();
 });
 ipcMain.handle('reveal-media', (_e, file) => { shell.showItemInFolder(path.join(mediaDir(), path.basename(file))); return true; });
 
