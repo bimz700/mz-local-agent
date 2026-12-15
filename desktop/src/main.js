@@ -216,8 +216,8 @@ async function cleanOrphanLlama() {
   } catch {}
 }
 function llamaBin() {
-  const plat = process.platform === 'win32' ? 'win-x64' : process.platform === 'darwin' ? 'macos-arm64' : 'linux-x64';
-  const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  const plat = 'win-x64';
+  const exe = 'llama-server.exe';
   const bases = [path.join(process.resourcesPath || '', 'llama', plat), path.join(__dirname, '..', 'resources', 'llama', plat)];
   for (const b of bases) { const p = path.join(b, exe); if (fs.existsSync(p)) return { bin: p, dir: b }; }
   return null;
@@ -230,8 +230,6 @@ async function ensureLlama(modelFile) {
   llamaPort = 18787 + Math.floor(Math.random() * 500);
   const threads = Math.max(2, os.cpus().length - 1);
   const env = { ...process.env };
-  if (process.platform === 'linux') env.LD_LIBRARY_PATH = found.dir + (env.LD_LIBRARY_PATH ? ':' + env.LD_LIBRARY_PATH : '');
-  if (process.platform === 'darwin') env.DYLD_LIBRARY_PATH = found.dir + (env.DYLD_LIBRARY_PATH ? ':' + env.DYLD_LIBRARY_PATH : '');
   llamaProc = spawn(found.bin, ['-m', path.join(modelsDir(), modelFile), '--host', '127.0.0.1', '--port', String(llamaPort),
     '-c', '4096', '-t', String(threads), '--jinja'],
     { cwd: found.dir, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
@@ -771,6 +769,6 @@ if (!gotLock) {
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); else createWindow(); });
   });
 }
-app.on('window-all-closed', () => { cleanup(); if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', () => { cleanup(); app.quit(); });
 app.on('before-quit', cleanup);
 app.on('will-quit', cleanup);
