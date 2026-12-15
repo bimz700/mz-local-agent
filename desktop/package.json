@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node tests/run.js",
-    "dist:win": "electron-builder --win nsis portable"
+    "dist:win": "electron-builder --win nsis"
   },
   "devDependencies": {
     "electron": "^33.2.1",
@@ -33,8 +33,7 @@
     ],
     "win": {
       "target": [
-        "nsis",
-        "portable"
+        "nsis"
       ],
       "icon": "build/icon.png"
     },
