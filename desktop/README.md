@@ -14,19 +14,32 @@ format backup yang kompatibel dua arah HP ↔ PC.
 ## Fitur
 
 - Multi-percakapan tersimpan lokal, pencarian, sidebar percakapan.
-- Cloud: OpenRouter, OpenAI, Groq, DeepSeek, Together AI, Custom
-  (OpenAI-compatible). API key milik pengguna, disimpan di keychain OS
-  (safeStorage Electron) bila tersedia, tidak pernah ikut backup.
+- Cloud preset per kategori sesuai kemampuan (nama bebas diganti): Chat
+  OpenRouter/OpenAI/Groq/DeepSeek/Together/Ollama/LM Studio/Custom + Claude +
+  Gemini; Text to Speech ElevenLabs/OpenAI/Gemini/Hugging Face; Text to Video
+  Gemini (Omni; Veo bila API tersedia untuk key pengguna)/fal.ai/Hugging
+  Face/Replicate/Pollinations/Custom; Text/Image to Image
+  OpenRouter/OpenAI/fal.ai/Stability/Replicate/Together/Hugging Face;
+  Image/Video to Text Gemini/OpenRouter vision/OpenAI/Ollama/LM Studio.
+  Pemilih Cloud per kategori hanya menampilkan provider yang mampu. API key
+  milik pengguna, disimpan di keychain OS (safeStorage Electron) bila
+  tersedia, tidak pernah ikut backup. Kuota/free tier tiap provider terbatas
+  dan sebagian berbayar (mis. video Gemini tanpa free tier, Hugging Face
+  Free tanpa kredit inference bulanan, Pollinations video berbayar) — tidak
+  ada yang gratis tanpa batas; catatan batas tampil di menu Provider.
 - Local server PC: Ollama / LM Studio lewat URL OpenAI-compatible.
-- Local offline: katalog 14 model GGUF yang sama dengan Android (termasuk
-  grup Uncensored), download 4 koneksi paralel dengan Pause/Lanjut/Batal +
+- Local offline: katalog Chat 14 model GGUF (termasuk grup Uncensored) +
+  katalog per kategori 10 model (Semua dalam Satu/Text to Speech/Text to
+  Video/Text to Image/Image to Image/Image to Text masing-masing 10, Video
+  to Text 13 termasuk Whisper; URL+ukuran terverifikasi HEAD, paket satu
+  Download, nama manusiawi, sample/play, status mesin jujur), download 4 koneksi paralel dengan Pause/Lanjut/Batal +
   kecepatan, chat streaming "Agent mengetik… X dtk", tombol Stop.
   Mesin: `llama-server` (llama.cpp) dibundel sebagai sidecar, CPU multi-core.
 - Backup kategori wajib: ekspor/impor format yang sama dengan Android
   (`mz-local-agent-backup.zip`: percakapan, pengaturan non-rahasia, model,
   galeri; tanpa API key) — bisa pindah HP ↔ PC.
 - Edit file teks/kode dengan pratinjau diff + backup `.bak`, lampiran foto
-  untuk vision cloud, generate/edit gambar dan generate video (fal.ai) dari
+  untuk vision cloud, generate/edit gambar dan generate video multi-provider dari
   pemilih kategori di sebelah tombol + composer (Chat, Text to Speech, Text
   to Video, Text to Image, Image to Image, Image to Text, Video to Text) —
   tanpa menu Media terpisah; hasil masuk percakapan dan Galeri.
@@ -35,8 +48,13 @@ format backup yang kompatibel dua arah HP ↔ PC.
   model di atas / blok Cloud | Local di Kelola Model; pilihan tersimpan per
   kategori dan dipakai saat chat/generate kategori itu. Local yang mesinnya
   belum terpasang (gambar/video/TTS katalog) diberi badge dan error jujur,
-  tidak diam-diam pindah Cloud; Text to Speech Cloud memakai
-  `/audio/speech` provider pilihan, Local-nya suara Windows.
+  tidak diam-diam pindah Cloud; Text to Speech Cloud memakai provider
+  pilihan (ElevenLabs/OpenAI/Gemini/Hugging Face), Local-nya suara Windows.
+  Tombol Sample per provider/model Cloud meng-generate persis
+  "hai aku ai agent mu siap melayani" sesuai kategori setelah konfirmasi
+  biaya/kuota; Play di kartu model TTS yang sudah lengkap meng-generate
+  kalimat yang sama dengan suara model itu (bukan file statis), dan jujur
+  nonaktif bila mesin suaranya belum terpasang.
 - Generate tetap jalan saat window diminimize; notifikasi hanya saat
   balasan selesai dan aplikasi tidak fokus.
 - UI hitam elegan, bahasa Indonesia/English mengikuti locale (bisa diganti
@@ -84,7 +102,8 @@ Media Sosial: [Facebook](https://www.facebook.com/bima.aldyansyah) ·
 Teknologi: llama.cpp (MIT), model katalog dari pembuatnya via Hugging Face
 (Qwen/Alibaba, Llama/Meta, Gemma/Google, Phi/Microsoft, DeepSeek,
 Dolphin/Cognitive Computations, abliterated mradermacher, Muse-Glimmer
-0bserverx), OpenRouter, fal.ai, Ollama, LM Studio. Model dan layanan pihak
+0bserverx), OpenRouter, OpenAI, Google Gemini, Claude, ElevenLabs, fal.ai,
+Stability AI, Replicate, Together AI, Pollinations, Ollama, LM Studio. Model dan layanan pihak
 ketiga milik pemiliknya masing-masing dan tunduk pada lisensi/ketentuan
 mereka; API key dan saldo milik pengguna.
 
@@ -134,3 +153,27 @@ Lisensi MIT — lihat `LICENSE`.
 - Scrollbar tipis gelap elegan di chat, sidebar, dan semua panel.
 - Platform final hanya Android dan Windows; desktop Linux/macOS tidak lagi disediakan.
 
+
+## v1.8.0
+
+- Preset provider Cloud per kategori sesuai kemampuan (lihat Fitur di atas),
+  nama bebas, satu API key bersama lintas kategori, pemilih Cloud per
+  kategori hanya yang mampu, Local tetap selalu tampil. Catatan kuota/batas
+  jujur tiap provider di menu Provider dan pemilih; tidak ada klaim gratis
+  tanpa batas.
+- Text to Video Cloud selain fal.ai: Google Gemini/AI Studio (Gemini Omni;
+  Veo dicoba bila API tersedia untuk key pengguna — Veo di AI Studio sudah
+  dimatikan Google Okt 2026, Veo GA ada di Vertex AI), Hugging Face
+  Inference Providers, Replicate, Pollinations (video berbayar), dan Custom
+  endpoint POST JSON sendiri.
+- Katalog Local jadi 10 model per kategori (Chat tetap 14; Video to Text 13
+  karena Whisper + vision/omni pembaca frame), URL+ukuran semua file
+  terverifikasi HEAD, nama manusiawi, paket berpasangan satu Download,
+  sample/play tiap kartu, status mesin jujur (yang mesinnya belum terpasang
+  tidak bisa dipilih aktif).
+- Sample Cloud per provider/model: tombol Sample di pemilih Cloud
+  meng-generate persis "hai aku ai agent mu siap melayani" sesuai kategori,
+  dengan konfirmasi biaya/kuota sebelum generate berbayar. Play sample TTS
+  (suara Windows, kartu model Local yang mesinnya jalan, dan Cloud)
+  mengucapkan kalimat persis yang sama secara langsung, bukan file statis;
+  model Local yang mesinnya belum terpasang tombolnya jujur nonaktif.
