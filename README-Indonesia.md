@@ -1,4 +1,99 @@
-# Mz Local Agent — v1.6 (keyboard + chat local background)
+# Mz Local Agent — v1.9.0 (tanpa limit kata, mode suara, ingatan, dokumen, agent file, pengingat)
+
+> **Baru di v1.9.0:** jawaban AI tanpa limit kata secara default
+> (local context shifting, cloud lanjut otomatis bila provider
+> memotong karena batas); drawer/menu bisa di-scroll saat keyboard
+> terbuka; Mode Suara ngobrol langsung (transkrip perangkat ->
+> agent cloud/local -> jawaban teks + suara Indonesia); Ingatan
+> Agent jangka panjang yang bisa dilihat/diedit/dihapus dan ikut
+> backup tanpa API key; baca dokumen PDF/DOCX/teks untuk ringkas/
+> tanya isi; Agent File buat/ubah file teks-kode dengan pratinjau
+> dan konfirmasi simpan; Pengingat Agent sekali/harian/mingguan
+> dengan notifikasi (perintah dijalankan saat notifikasi diketuk).
+> Katalog local ditambah 5 model per kategori: Chat 15, Semua
+> dalam Satu 9, Text to Speech 15, Text to Video 9, Text to Image
+> 11, Image to Image 9, Image to Text 15, Video to Text 15.
+> Kategori yang belum 15 karena sebelumnya belum 10 dinyatakan
+> jujur; URL/ukuran tidak dikarang. Mesin offline gambar/video/
+> vision/ASR/omni tetap belum dibundel dan modelnya tidak bisa
+> dipilih aktif; Chat dan TTS local yang mesinnya siap.
+
+> **Baru di v1.8.5:** tiap kategori model local dibagi tingkat
+> Ringan/Seimbang/Berat/Eksperimental/Uncensored (chip filter satu
+> baris + label tingkat di kartu, tanpa lipatan bersarang). Sample
+> tiap kategori berbeda sesuai kemampuan (local & cloud); kalimat
+> "hai aku ai agent mu siap melayani" hanya sample Text to Speech.
+> Daftar Suara perangkat bisa dilipat (default terlipat); katalog
+> unduhan Piper/Kokoro bukan pilihan utama dan terlipat dengan
+> peringatan jelas sebelum download karena mesin fonemnya
+> (espeak-ng, GPL) belum dibundel agar aplikasi tetap MIT — yang
+> berfungsi suara perangkat/provider TTS cloud. Tambah provider
+> membuka preset berkelompok Chat/TTS/Video/Gambar/Vision
+> (ElevenLabs, Gemini, Hugging Face, fal.ai, Claude, dll);
+> memilih preset mengisi nama/Base URL/kategori/model otomatis,
+> kategori di edit provider jadi chip ringkas.
+>
+> **Sebelumnya (v1.8.4):** menu Media terpisah dihapus. Kategori (Chat,
+> Text to Speech, Text to Video, Text to Image, Image to Image,
+> Image to Text, Video to Text) dipilih dari chip di sebelah tombol
+> + di composer; prompt dari kolom teks. Di Model Local ada katalog
+> model offline per kategori yang bisa didownload (Piper/Kokoro,
+> Qwen2.5-VL, Whisper GGML, Stable Diffusion GGUF, Wan2.1
+> eksperimental, omni) dengan lisensi + status mesin jujur.
+>
+> **Paket satu tombol:** model berpasangan diunduh sebagai SATU
+> paket satu tombol Download (Piper+konfigurasi, Kokoro+voice+
+> tokenizer, vision/omni+mmproj, Wan+UMT5+VAE; SD/Whisper satu
+> file utuh), progress gabungan, Pause/Lanjut/Batal tetap jalan,
+> status terdownload hanya bila semua file paket lengkap. File
+> lama yang sudah terdownload dikenali — tombol **Lengkapi**
+> hanya mengunduh yang kurang.
+>
+> **Belum bisa dipakai = tidak bisa dipilih:** mesin offline
+> kategori/omni belum dibundel di versi ini, jadi modelnya tombol
+> **Pakai**-nya nonaktif dan tidak bisa jadi model aktif; pilihan
+> lama seperti itu dialihkan otomatis ke jalur berfungsi (TTS
+> bawaan perangkat, gambar/video cloud, vision cloud/LAN, Video
+> to Text dari frame). Pemilih model selalu menampilkan Cloud
+> DAN Local walau API key kosong/model local belum didownload.
+> Tiap model ada tombol **Contoh** (ilustrasi/teks contoh jujur,
+> bukan hasil model); suara TTS perangkat bernama manusiawi
+> ("Indonesia — Suara 1") dengan tombol **Putar sample** yang
+> mengucapkan persis "hai aku ai agent mu siap melayani". Kartu
+> model TTS katalog punya tombol **Play** untuk kalimat yang sama
+> dengan suara model itu setelah download + mesin jalan; selama
+> mesin belum dibundel Play nonaktif jujur, bukan file statis.
+>
+> **Provider sesuai kemampuan kategori:** preset Gemini/AI Studio,
+> Claude, OpenAI, ElevenLabs, Hugging Face, fal.ai, Replicate,
+> Stability, Together, OpenRouter, Groq, DeepSeek, Ollama, LM
+> Studio, Custom. Nama bebas diedit; pemilih Cloud per kategori
+> hanya menampilkan provider yang mampu kategori itu (+ preset
+> mampu yang belum ditambahkan). API key milik pengguna,
+> terenkripsi, tidak ikut backup. Status kuota ditulis jujur:
+> video Gemini Omni/Veo dan sebagian besar provider berbayar,
+> Hugging Face akun gratis tidak dapat kredit Inference Providers
+> bulanan, ElevenLabs free plan kuota kecil. Tombol **Sample**
+> per provider memakai prompt sesuai kategori provider itu
+> (kalimat TTS hanya untuk Text to Speech) dan minta konfirmasi
+> biaya/kuota dulu.
+>
+> **Jumlah katalog local v1.9.0:** Chat 15, Text to Speech 15,
+> Video to Text 15, Image to Text 15, Text to Image 11,
+> Image to Image 9, Text to Video 9, Semua dalam Satu 9.
+> Tambahannya +5 per kategori; kategori yang belum 15 karena
+> sebelumnya belum 10 dinyatakan jujur. Ukuran byte persis
+> terverifikasi HEAD (wajib agar status paket lengkap bisa
+> dipercaya); URL/ukuran tidak dikarang. Uncensored nyata ada di
+> Chat dan Text to Image (Pony); kategori lain tidak dipaksakan
+> label uncensored yang tidak nyata. Mesin gambar/video/vision/
+> ASR/omni belum dibundel, jadi modelnya belum bisa dipilih aktif.
+>
+> **Skema versi:** angka pertama naik bila angka kedua sampai 9
+> lalu kembali 0; angka kedua tambahan fitur; angka terakhir
+> revisi sampai 99. versionCode = mayor×10000 + minor×100 +
+> revisi (1.8.5 = 10805). Release hanya saat pengguna bilang;
+> versi boleh loncat.
 
 APK chat AI dengan tiga jalur otak, plus dua fitur background:
 
@@ -6,23 +101,25 @@ APK chat AI dengan tiga jalur otak, plus dua fitur background:
    custom lain yang formatnya OpenAI-compatible.
 2. **Local server di PC (LAN)** — Ollama atau LM Studio di PC, diakses HP lewat WiFi rumah.
 3. **Local Offline di HP** — model GGUF jalan langsung di HP pakai llama.cpp, tanpa internet.
-4. **Katalog model local + download background** — 14 model GGUF pilihan (ringan,
-   uncensored, sampai eksperimental 30B) bisa didownload di background walau aplikasi
-   ditutup/dipindah, dengan notifikasi progress dan resume.
+4. **Katalog model local + download background** — 15 model GGUF Chat pilihan (ringan,
+   uncensored, sampai eksperimental 30B) dan katalog kategori lain bisa didownload
+   di background walau aplikasi ditutup/dipindah, dengan notifikasi progress dan resume.
 5. **Agent Local Background** — agent siaga di background; kirim tugas local, tinggal
    aplikasi, hasil masuk riwayat + notifikasi saat selesai.
 6. **Lampiran file & gambar** — edit file teks/kode dengan pratinjau diff + backup
    otomatis; kirim gambar ke model vision cloud/LAN.
-7. **Media Cloud** — generate/edit gambar via OpenRouter, generate video via fal.ai
-   (job berjalan di background, notifikasi saat selesai).
+7. **Media Cloud** — generate/edit gambar, TTS, dan video via provider
+   cloud sesuai kemampuan kategori (job video berjalan di background,
+   notifikasi saat selesai).
 8. **UI hitam elegan** — layar chat bersih, menu, composer pill dengan tombol
    tambah, menu lampiran melayang (Kamera/Foto/Video/File), dan panel yang
    hanya muncul saat dibutuhkan lalu bisa hilang lagi.
 9. **Multi-percakapan (baru di v0.6)** — chat baru tidak menghapus chat lama.
    Semua percakapan tersimpan dan bisa dibuka lagi dari menu.
-10. **Local lebih cepat (baru di v0.6)** — konteks yang diolah model local
+10. **Local lebih cepat** — konteks yang diolah model local
     dipangkas berdasarkan perkiraan token, ada indikator token/detik, dan
-    pilihan panjang jawaban Singkat/Normal/Panjang.
+    pilihan panjang jawaban Singkat/Normal/Panjang/Tanpa limit
+    (Tanpa limit adalah default sejak v1.9.0).
 
 > **Status build ini (`MzLocalAgent-v1.6.apk`):** update menimpa
 > Mz Local Agent v1.5 (package `com.mz.agent`, jangan uninstall).
@@ -192,7 +289,7 @@ APK ini ditandatangani *debug key* (tes pribadi), bukan untuk Play Store.
 
 - **Layar chat bersih**: latar hitam, di atas hanya tombol menu, chip mode
   aktif di tengah (ketuk untuk ganti Cloud/Local), dan tombol chat baru.
-- **Menu**: Chat baru, Pengaturan Provider, Model Local, Media, Agent Siaga,
+- **Menu**: Chat baru, Pengaturan Provider, Model Local, Agent Siaga,
   lalu daftar percakapan tersimpan.
 - **Panel bisa hilang**: Pengaturan/Model Local/Media/Agent tampil layar
   penuh; tutup dengan tombol silang di kanan atas atau Back.
@@ -266,10 +363,10 @@ HP dan PC harus tersambung ke **WiFi yang sama**.
    `ollama pull llama3.2`
 2. Supaya bisa diakses dari HP (bukan cuma dari PC sendiri), jalankan Ollama dengan
    host terbuka:
-   - Di PC: tutup Ollama yang berjalan di latar, lalu buka terminal:
+   - Windows: tutup Ollama dari system tray, buka PowerShell:
      `$env:OLLAMA_HOST="0.0.0.0"; ollama serve`
-   - Atau: `OLLAMA_HOST=0.0.0.0 ollama serve`
-3. Cari IP PC di jaringan rumah dari pengaturan jaringan PC (mis. perintah `ipconfig` atau `ip a` / `ifconfig`).
+   - Linux/macOS: `OLLAMA_HOST=0.0.0.0 ollama serve`
+3. Cari IP PC di jaringan rumah: Windows `ipconfig`, Linux/macOS `ip a` / `ifconfig`.
    Contoh hasilnya `192.168.1.10`.
 4. Izinkan Ollama lewat firewall PC bila diminta (port `11434`).
 5. Di aplikasi: **Pengaturan** → provider **Ollama (LAN PC)** →
@@ -326,7 +423,7 @@ Sebelum download, aplikasi menampilkan RAM total HP-mu dan memberi peringatan bi
 di bawah minimum model (kamu tetap bisa lanjut atas risiko sendiri), dan menolak
 bila storage tidak cukup.
 
-Panel **Media** punya tab **Gambar / Edit / Video** yang benar-benar berganti isi: Gambar hanya prompt + OpenRouter, Edit wajib gambar sumber, Video hanya fal.ai (gambar sumber opsional).
+Panel **Pengaturan Media** (dari kartu kategori di Model Local) punya tab **Gambar / Edit / Video** yang benar-benar berganti isi: Gambar hanya prompt + OpenRouter, Edit wajib gambar sumber, Video hanya fal.ai (gambar sumber opsional).
 
 Grup **Uncensored** menjawab lebih bebas daripada model biasa. Kualitas dan
 kebenaran jawabannya tanggung jawabmu.
@@ -444,7 +541,7 @@ ke riwayat chat, hanya nama file + instruksimu.
 
 ## Media: generate/edit gambar (OpenRouter)
 
-1. Buka **menu → Media**, pilih tab **Gambar** atau **Edit**.
+1. Pilih kategori **Text to Image** / **Image to Image** di chip composer (model/key diatur di Pengaturan Media dari Model Local).
 2. Tulis prompt. Untuk edit, tekan **Pilih gambar sumber** dulu.
 3. Model gambar default `google/gemini-2.5-flash-image` (bisa diganti model
    image OpenRouter lain), pilih rasio (1:1, 16:9, 9:16, 4:3, 3:4).
@@ -459,7 +556,7 @@ ke riwayat chat, hanya nama file + instruksimu.
 ## Media: generate video (fal.ai)
 
 1. Daftar di <https://fal.ai>, buat API key di **dashboard/keys**, isi saldo.
-2. Di **menu → Media** pilih tab **Video**, tempel API key fal
+2. Isi API key fal di **Pengaturan Media** (dari Model Local), lalu pilih kategori **Text to Video** di composer. Tempel API key fal
    (disimpan terenkripsi di HP, sama seperti key lain).
 3. Endpoint default `fal-ai/kling-video/v2.5-turbo/pro/text-to-video`
    (bisa diganti endpoint model video fal lain). Atur durasi (5/10 detik)
@@ -593,8 +690,8 @@ BUILD_NATIVE=1 ./build.sh   # APK semua-mode v0.5 (llama.cpp arm64 static)
 ./tests/run_tests.sh        # tes host parser (ApiClient 14 + media/edit 36 tes)
 ```
 
-Toolchain dicari di `./tools/` (jdk17, android-sdk, android-ndk-r26d),
+Toolchain dicari di `~/workspace/tools/` (jdk17, android-sdk, android-ndk-r26d),
 bisa dioverride lewat `JAVA_HOME` / `ANDROID_SDK_ROOT` / `ANDROID_NDK_HOME`.
-Hasil APK ada di `./dist/`.
+Hasil APK ada di `~/workspace/your_files/ai-chat-apk/`.
 llama.cpp yang dipakai: commit `622b7215475570b353851d3792e893f6656daabe`
 (lisensi MIT, lihat repo ggml-org/llama.cpp).
