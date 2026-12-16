@@ -37,6 +37,11 @@ public class ReminderReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context ctx, Intent intent) {
+        // Receiver tidak boleh menjatuhkan proses aplikasi.
+        try { onReceiveInner(ctx, intent); } catch (Throwable ignored) {}
+    }
+
+    private void onReceiveInner(Context ctx, Intent intent) {
         if (ctx == null || intent == null) return;
         String action = intent.getAction();
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)

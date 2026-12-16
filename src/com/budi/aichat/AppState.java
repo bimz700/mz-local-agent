@@ -1749,7 +1749,7 @@ public final class AppState {
         for (String cat : cats) {
             String key = CategoryLogic.categorySourceKey(cat);
             String saved = p.getString(key, "");
-            if (!saved.startsWith("local:")) continue;
+            if (saved == null || !saved.startsWith("local:")) continue;
             String id = saved.substring(6);
             if ("device".equals(id)) continue;
             CatalogModel m = null;
@@ -2175,6 +2175,10 @@ public final class AppState {
 
     // ---------- notifikasi ----------
     public static void ensureChannels(Context ctx) {
+        try { ensureChannelsInner(ctx); } catch (Throwable ignored) {}
+    }
+
+    private static void ensureChannelsInner(Context ctx) {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
         NotificationChannel dl = new NotificationChannel(CH_DOWNLOAD,

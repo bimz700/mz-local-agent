@@ -17,6 +17,11 @@ import android.content.SharedPreferences;
 public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context ctx, Intent intent) {
+        // Receiver tidak boleh menjatuhkan proses aplikasi.
+        try { onReceiveInner(ctx, intent); } catch (Throwable ignored) {}
+    }
+
+    private void onReceiveInner(Context ctx, Intent intent) {
         String action = intent == null ? "" : intent.getAction();
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
                 && !"android.intent.action.QUICKBOOT_POWERON".equals(action)) {

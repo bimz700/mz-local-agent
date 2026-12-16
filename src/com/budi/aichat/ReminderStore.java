@@ -200,12 +200,12 @@ public final class ReminderStore {
         try {
             if (file.length() > MAX_FILE_BYTES) throw new Exception("file terlalu besar");
             reminders.addAll(parseJson(readFile(file)));
-        } catch (Exception e) {
+        } catch (Throwable e) {
             try {
                 File bak = new File(dir, FILE_NAME + ".corrupt-"
                         + System.currentTimeMillis() + ".bak");
                 if (!file.renameTo(bak)) file.delete();
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
             reminders.clear();
         }
     }
@@ -632,7 +632,7 @@ public final class ReminderStore {
             }
             snapshot.add(r.copy());
         }
-        if (dirty) saveLocked();
+        if (dirty) { try { saveLocked(); } catch (Throwable ignored) {} }
         for (Entry r : snapshot) schedule(ctx, r);
     }
 
@@ -651,7 +651,7 @@ public final class ReminderStore {
             e = store.add(truncate(title.trim(), MAX_TITLE_CHARS),
                     truncate(prompt == null ? "" : prompt.trim(), MAX_PROMPT_CHARS),
                     triggerAt, repeat);
-        } catch (RuntimeException ex) {
+        } catch (Throwable ex) {
             return null;
         }
         store.schedule(ctx, e);

@@ -3,6 +3,9 @@ package com.budi.aichat;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -143,6 +146,7 @@ public class MainActivity extends Activity {
     private final Handler pollHandler = new Handler(Looper.getMainLooper());
     private TextView pendingAiBubble = null;
     private boolean initializing = true;
+    private String startupWarning = "";
     private final List<ProviderStore.Provider> providers = new ArrayList<>();
     private String activeProviderId = null;
     private boolean providersLoaded = false;
@@ -260,54 +264,126 @@ public class MainActivity extends Activity {
     private LinearLayout categoryGridBox;
     private String pendingVideoPrompt = "";
 
+
+    // ---- Startup tahan banting (perbaikan force close 1.9.0) ----
+    // Satu fitur/panel/data lama yang gagal tidak boleh menjatuhkan
+    // aplikasi utama: langkah non-inti dibungkus, kegagalan dicatat
+    // sebagai peringatan dan aplikasi tetap terbuka.
+    private interface ViewBuilder { View build(); }
+
+    private void safeStep(String name, Runnable step) {
+        try {
+            step.run();
+        } catch (Throwable t) {
+            if (startupWarning.isEmpty()) {
+                startupWarning = name + " gagal dimuat, aplikasi tetap dibuka.";
+            }
+            try {
+                prefs.edit().putString("startup_last_error",
+                        name + ": " + t).apply();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private View safePanel(String name, ViewBuilder builder) {
+        try {
+            return overlayPanel(builder.build());
+        } catch (Throwable t) {
+            if (startupWarning.isEmpty()) {
+                startupWarning = name + " gagal dimuat, aplikasi tetap dibuka.";
+            }
+            LinearLayout c = new LinearLayout(this);
+            c.setOrientation(LinearLayout.VERTICAL);
+            c.addView(heading(name));
+            c.addView(caption("Panel ini gagal dimuat di HP ini, "
+                    + "tetapi chat utama tetap bisa dipakai. "
+                    + "Coba tutup-buka aplikasi; data kamu tidak dihapus."));
+            return overlayPanel(panelScroll(c));
+        }
+    }
+
+    private void buildEmergencyUi(Throwable cause) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackgroundColor(C_BG);
+        c.setPadding(dp(24), dp(32), dp(24), dp(24));
+        c.addView(label("Mz Local Agent", 22, C_TEXT, true));
+        c.addView(caption("Tampilan utama gagal dimuat, tetapi data kamu "
+                + "tidak dihapus. Tutup aplikasi lalu buka lagi. "
+                + "Bila tetap begini, kirim screenshot ini ke pembuat."));
+        Button retry = button("Coba lagi", C_ACCENT, Color.WHITE);
+        retry.setOnClickListener(v -> recreate());
+        c.addView(fullWidth(retry));
+        setContentView(c);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("aichat", MODE_PRIVATE);
         // Migrasi: pilihan model yang mesinnya belum bisa jalan
         // (mis. Piper terlanjur aktif) dialihkan ke jalur berfungsi.
-        List<String> migrated =
-                AppState.sanitizeUnavailableCategorySources(this);
-        LocalEngine.init(this);
+        // Semua langkah startup dibungkus safeStep: data lama rusak /
+        // fitur baru gagal inisialisasi tidak boleh force close.
+        final List<String> migrated = new ArrayList<>();
+        safeStep("Migrasi model", () -> migrated.addAll(
+                AppState.sanitizeUnavailableCategorySources(this)));
+        safeStep("Mesin local", () -> LocalEngine.init(this));
         // Proses mati di tengah chat local (force-stop/dibunuh sistem):
         // tandai terputus agar jelas saat kembali, bukan diam.
-        AgentService.recoverStaleTasks(this);
-        AppState.ensureChannels(this);
-        try { ReminderStore.scheduleAll(this); } catch (Exception ignored) {}
-        buildUi();
-        initConversations();
-        loadSettingsIntoUi();
+        safeStep("Pemulihan tugas agent",
+                () -> AgentService.recoverStaleTasks(this));
+        safeStep("Channel notifikasi", () -> AppState.ensureChannels(this));
+        safeStep("Pengingat", () -> ReminderStore.scheduleAll(this));
+        try {
+            buildUi();
+        } catch (Throwable t) {
+            try { prefs.edit().putString("startup_last_error",
+                    "buildUi: " + t).apply(); } catch (Throwable ignored) {}
+            buildEmergencyUi(t);
+            initializing = false;
+            return;
+        }
+        safeStep("Percakapan", this::initConversations);
+        safeStep("Pengaturan provider", this::loadSettingsIntoUi);
         // Migrasi v1.8.9: kategori dulu global ("composer_category")
         // sehingga bisa nyangkut (mis. TTS) di percakapan lain.
         // Sekarang kategori tersimpan per percakapan; state global
         // lama dibuang aman, percakapan/model tidak disentuh.
-        prefs.edit().remove("composer_category").apply();
-        applyActiveConversationCategory();
-        refreshLocalStatus();
+        safeStep("Migrasi kategori",
+                () -> prefs.edit().remove("composer_category").apply());
+        safeStep("Kategori percakapan", this::applyActiveConversationCategory);
+        safeStep("Status model local", this::refreshLocalStatus);
         initializing = false;
-        renderActiveConversation();
-        scrollToBottom();
-        refreshDownloadUi();
-        refreshAgentUi();
-        restorePendingRevision();
-        JSONObject latestLocal = AgentService.latestChatTask(this, activeConversationId);
-        if (latestLocal != null && LocalJobLogic.isTerminal(latestLocal.optString("status"))
-                && !"error".equals(latestLocal.optString("status"))) {
-            lastHandledLocalTaskId = latestLocal.optLong("id");
-        }
+        safeStep("Tampilan percakapan", this::renderActiveConversation);
+        safeStep("Scroll chat", this::scrollToBottom);
+        safeStep("Status download", this::refreshDownloadUi);
+        safeStep("Status agent", this::refreshAgentUi);
+        safeStep("Revisi file", this::restorePendingRevision);
+        safeStep("Tugas local terakhir", () -> {
+            JSONObject latestLocal =
+                    AgentService.latestChatTask(this, activeConversationId);
+            if (latestLocal != null
+                    && LocalJobLogic.isTerminal(latestLocal.optString("status"))
+                    && !"error".equals(latestLocal.optString("status"))) {
+                lastHandledLocalTaskId = latestLocal.optLong("id");
+            }
+        });
         // Agent siaga aktif / antrian chat local dari sesi sebelumnya:
         // nyalakan lagi foreground servicenya.
-        if (prefs.getBoolean("agent_enabled", false)
-                || AgentService.hasPendingLocal(this)) {
-            try { AgentService.start(this); } catch (Exception ignored) {}
-        }
-        syncLocalGeneratingState();
-        checkLocalTaskState();
-        if (MediaService.hasActiveJob(this)) {
-            try { MediaService.start(this); } catch (Exception ignored) {}
-        }
-        handleResumeIntent(getIntent());
-        handleReminderIntent(getIntent());
+        safeStep("Agent background", () -> {
+            if (prefs.getBoolean("agent_enabled", false)
+                    || AgentService.hasPendingLocal(this)) {
+                AgentService.start(this);
+            }
+        });
+        safeStep("Sinkron generate local", this::syncLocalGeneratingState);
+        safeStep("Cek tugas local", this::checkLocalTaskState);
+        safeStep("Job media", () -> {
+            if (MediaService.hasActiveJob(this)) MediaService.start(this);
+        });
+        safeStep("Intent lanjutkan", () -> handleResumeIntent(getIntent()));
+        safeStep("Intent pengingat", () -> handleReminderIntent(getIntent()));
         if (!migrated.isEmpty()) {
             StringBuilder sb = new StringBuilder();
             for (String msg : migrated) {
@@ -315,7 +391,9 @@ public class MainActivity extends Activity {
                 sb.append(msg);
             }
             Toast.makeText(this, sb.toString(), Toast.LENGTH_LONG).show();
-            refreshCategoryModelRows();
+            safeStep("Baris model kategori", this::refreshCategoryModelRows);
+        } else if (!startupWarning.isEmpty()) {
+            Toast.makeText(this, startupWarning, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -360,17 +438,18 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        unstickOverlays();
+        safeStep("Overlay", this::unstickOverlays);
         AgentService.appForeground = true;
         AgentService.foregroundConversationId = activeConversationId;
-        AgentService.recoverStaleTasks(this);
-        startPolling();
-        syncLocalGeneratingState();
-        checkLocalTaskState();
-        checkVideoJobResult();
-        refreshDownloadUi();
-        refreshAgentUi();
-        refreshChatIfChanged(false);
+        safeStep("Pemulihan tugas agent",
+                () -> AgentService.recoverStaleTasks(this));
+        safeStep("Polling", this::startPolling);
+        safeStep("Sinkron generate local", this::syncLocalGeneratingState);
+        safeStep("Cek tugas local", this::checkLocalTaskState);
+        safeStep("Hasil video", this::checkVideoJobResult);
+        safeStep("Status download", this::refreshDownloadUi);
+        safeStep("Status agent", this::refreshAgentUi);
+        safeStep("Segarkan chat", () -> refreshChatIfChanged(false));
     }
 
     // ================= UI helpers =================
@@ -481,6 +560,13 @@ public class MainActivity extends Activity {
                         r.setPadding(dp(4), dp(6), dp(4), dp(6));
                         int icon = text.startsWith("Ganti nama") ? LineIconView.EDIT
                                 : danger ? LineIconView.CLOSE
+                                : text.startsWith("Salin") ? LineIconView.COPY
+                                : text.startsWith("Bagikan") ? LineIconView.SHARE
+                                : text.startsWith("Simpan file")
+                                        ? LineIconView.SAVE
+                                : text.startsWith("Kirim ulang")
+                                        || text.startsWith("Ulangi")
+                                        ? LineIconView.RETRY
                                 : text.startsWith("Buka") ? LineIconView.CHEVRON
                                 : -1;
                         if (icon >= 0) {
@@ -1023,28 +1109,39 @@ public class MainActivity extends Activity {
         root.addView(composer);
 
         // ---- Overlay panel-panel (sembunyi, muncul saat dibutuhkan) ----
-        settingsPanel = overlayPanel(buildSettingsPanel());
+        settingsPanel = safePanel("Provider", this::buildSettingsPanel);
         rootFrame.addView(settingsPanel);
-        localPanel = overlayPanel(buildLocalPanel());
+        localPanel = safePanel("Model Local", this::buildLocalPanel);
         rootFrame.addView(localPanel);
-        agentPanel = overlayPanel(buildAgentPanel());
+        agentPanel = safePanel("Agent Siaga", this::buildAgentPanel);
         rootFrame.addView(agentPanel);
-        creditPanel = overlayPanel(buildCreditPanel());
+        creditPanel = safePanel("Credit", this::buildCreditPanel);
         rootFrame.addView(creditPanel);
-        backupPanel = overlayPanel(buildBackupPanel());
+        backupPanel = safePanel("Backup", this::buildBackupPanel);
         rootFrame.addView(backupPanel);
-        voicePanel = overlayPanel(buildVoicePanel());
+        voicePanel = safePanel("Mode Suara", this::buildVoicePanel);
         rootFrame.addView(voicePanel);
-        memoryPanel = overlayPanel(buildMemoryPanel());
+        memoryPanel = safePanel("Ingatan Agent", this::buildMemoryPanel);
         rootFrame.addView(memoryPanel);
-        reminderPanel = overlayPanel(buildReminderPanel());
+        reminderPanel = safePanel("Pengingat Agent", this::buildReminderPanel);
         rootFrame.addView(reminderPanel);
-        agentFilePanel = overlayPanel(buildAgentFilePanel());
+        agentFilePanel = safePanel("Agent File", this::buildAgentFilePanel);
         rootFrame.addView(agentFilePanel);
 
-        drawerOverlay = buildDrawer();
+        try {
+            drawerOverlay = buildDrawer();
+        } catch (Throwable t) {
+            startupWarning = "Menu gagal dimuat, aplikasi tetap dibuka.";
+            drawerOverlay = new FrameLayout(this);
+            drawerOverlay.setVisibility(View.GONE);
+        }
         rootFrame.addView(drawerOverlay);
-        attachMenuOverlay = buildAttachMenu();
+        try {
+            attachMenuOverlay = buildAttachMenu();
+        } catch (Throwable t) {
+            attachMenuOverlay = new FrameLayout(this);
+            attachMenuOverlay.setVisibility(View.GONE);
+        }
         rootFrame.addView(attachMenuOverlay);
 
         setContentView(rootFrame);
@@ -1136,8 +1233,9 @@ public class MainActivity extends Activity {
      */
     private void unstickOverlays() {
         View[] overlays = {settingsPanel, localPanel, agentPanel,
-                creditPanel, backupPanel, drawerOverlay, attachMenuOverlay,
-                categorySheetOverlay};
+                creditPanel, backupPanel, voicePanel, memoryPanel,
+                reminderPanel, agentFilePanel, drawerOverlay,
+                attachMenuOverlay, categorySheetOverlay};
         for (View v : overlays) {
             if (v != null && v.getVisibility() == View.VISIBLE && v.getAlpha() < 0.05f) {
                 resetOverlay(v);
@@ -1227,7 +1325,7 @@ public class MainActivity extends Activity {
         sheet.setBackground(sheetBg);
         content.setPadding(dp(18), dp(20), dp(14), dp(16));
         sheet.setClickable(true);
-        content.addView(content);
+        sheet.addView(content);
         int sheetW = Math.min(dp(320),
                 (int) (getResources().getDisplayMetrics().widthPixels * 0.82));
         overlay.addView(sheet, new FrameLayout.LayoutParams(sheetW,
@@ -2032,6 +2130,10 @@ public class MainActivity extends Activity {
 
     private void refreshMemoryList() {
         if (memoryListBox == null) return;
+        try { refreshMemoryListInner(); } catch (Throwable ignored) {}
+    }
+
+    private void refreshMemoryListInner() {
         memoryListBox.removeAllViews();
         List<MemoryStore.Entry> entries = MemoryStore.load(this);
         if (entries.isEmpty()) {
@@ -2162,6 +2264,10 @@ public class MainActivity extends Activity {
 
     private void refreshReminderList() {
         if (reminderListBox == null) return;
+        try { refreshReminderListInner(); } catch (Throwable ignored) {}
+    }
+
+    private void refreshReminderListInner() {
         reminderListBox.removeAllViews();
         List<ReminderStore.Entry> entries = ReminderStore.load(this);
         if (entries.isEmpty()) {
@@ -4143,9 +4249,11 @@ public class MainActivity extends Activity {
             renderedCount = 0;
             renderedUpdated = c == null ? 0 : c.updated;
         } else {
-            for (ConversationStore.Msg m : c.messages) {
+            for (int i = 0; i < c.messages.size(); i++) {
+                ConversationStore.Msg m = c.messages.get(i);
                 history.add(m.toPair());
-                addBubble(m.role, m.content);
+                addBubble(m.role, m.content,
+                        new MessageRef(c.id, i, m.role, m.content, m.ts));
             }
             renderedCount = c.messages.size();
             renderedUpdated = c.updated;
@@ -4392,7 +4500,29 @@ public class MainActivity extends Activity {
         chatBox.addView(box);
     }
 
+    /** Identitas pesan untuk menu tahan lama; index -1 = bubble sementara. */
+    private static final class MessageRef {
+        final String conversationId;
+        final int index;
+        final String role;
+        final String content;
+        final long ts;
+
+        MessageRef(String conversationId, int index, String role,
+                   String content, long ts) {
+            this.conversationId = conversationId;
+            this.index = index;
+            this.role = role == null ? "user" : role;
+            this.content = content == null ? "" : content;
+            this.ts = ts;
+        }
+    }
+
     private TextView addBubble(String role, String text) {
+        return addBubble(role, text, null);
+    }
+
+    private TextView addBubble(String role, String text, MessageRef ref) {
         boolean user = "user".equals(role);
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.HORIZONTAL);
@@ -4402,9 +4532,11 @@ public class MainActivity extends Activity {
         bubble.setTextColor(Color.WHITE);
         bubble.setTextSize(15);
         bubble.setLineSpacing(0, 1.22f);
-        bubble.setTextIsSelectable(true);
-        // Bubble tidak boleh mengambil fokus IME dari composer
-        // (percakapan lama penuh bubble selectable; chat baru tidak).
+        // Tahan lama membuka menu pesan aplikasi (Salin/Bagikan/dll).
+        // Selectable bawaan dimatikan agar long-press tidak berhenti
+        // di seleksi teks OEM tanpa opsi; Salin menyalin isi persis.
+        bubble.setTextIsSelectable(false);
+        // Bubble tidak boleh mengambil fokus IME dari composer.
         bubble.setFocusable(false);
         bubble.setFocusableInTouchMode(false);
         bubble.setBackground(user ? rounded(C_USER, 18) : rounded(C_AI, 18));
@@ -4416,6 +4548,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(2), dp(4), dp(2), dp(4));
         bubble.setLayoutParams(lp);
+        attachMessageLongPress(bubble, ref, role, () ->
+                bubble.getText() == null ? "" : bubble.getText().toString());
+        attachMessageLongPress(wrap, ref, role, () ->
+                bubble.getText() == null ? "" : bubble.getText().toString());
         if (user) {
             wrap.addView(bubble);
         } else {
@@ -4443,10 +4579,270 @@ public class MainActivity extends Activity {
             String[] result = MediaResultLogic.parseResult(text);
             if (result != null) {
                 File f = new File(AppState.mediaDir(this), result[1]);
-                if (f.exists()) addMediaBubble(f);
+                if (f.exists()) addMediaBubble(f, ref);
             }
         }
         return bubble;
+    }
+
+    private interface TextSupplier { String get(); }
+
+    private void attachMessageLongPress(View view, MessageRef ref,
+                                        String role, TextSupplier text) {
+        if (view == null) return;
+        view.setLongClickable(true);
+        view.setOnLongClickListener(v -> {
+            v.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.LONG_PRESS);
+            String content = ref != null ? ref.content
+                    : (text == null ? "" : text.get());
+            MessageRef shown = ref != null ? ref : new MessageRef(
+                    activeConversationId, -1, role, content, 0);
+            showMessageMenu(shown, null);
+            return true;
+        });
+    }
+
+    private void attachFileLongPress(View view, MessageRef ref, File file) {
+        if (view == null || file == null) return;
+        view.setLongClickable(true);
+        view.setOnLongClickListener(v -> {
+            v.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.LONG_PRESS);
+            String content = ref != null ? ref.content
+                    : MediaResultLogic.resultText(mediaKind(file),
+                            file.getName());
+            MessageRef shown = ref != null ? ref : new MessageRef(
+                    activeConversationId, -1, "assistant", content, 0);
+            showMessageMenu(shown, file);
+            return true;
+        });
+    }
+
+    private String mediaKind(File file) {
+        String name = file == null ? "" : file.getName().toLowerCase(Locale.US);
+        if (name.endsWith(".mp4")) return MediaResultLogic.KIND_VIDEO;
+        if (name.endsWith(".wav") || name.endsWith(".mp3")
+                || name.endsWith(".m4a") || name.endsWith(".ogg")) {
+            return MediaResultLogic.KIND_AUDIO;
+        }
+        return MediaResultLogic.KIND_IMAGE;
+    }
+
+    /**
+     * Menu tahan lama pesan: Salin/Bagikan teks persis, Simpan/Bagikan
+     * untuk hasil file, Kirim ulang/Ulangi bila relevan, Hapus pesan
+     * tersimpan. Dialog kustom hitam elegan yang sama dengan menu lain.
+     */
+    private void showMessageMenu(MessageRef ref, File file) {
+        if (ref == null) return;
+        String[] result = MediaResultLogic.parseResult(ref.content);
+        File resultFile = file;
+        if (resultFile == null && result != null) {
+            File candidate = new File(AppState.mediaDir(this), result[1]);
+            if (candidate.exists()) resultFile = candidate;
+        }
+        final File menuFile = resultFile;
+        boolean busy = generating || mediaBusy
+                || AgentService.hasPendingLocal(this);
+        MessageRef stored = busy ? null : resolveStoredMessage(ref);
+        boolean canRetry = false;
+        if ("user".equals(ref.role)) {
+            canRetry = MessageMenuLogic.canResend(ref.content);
+        } else if (stored != null) {
+            List<ConversationStore.Conversation> convs =
+                    ConversationStore.loadAll(this);
+            ConversationStore.Conversation conv =
+                    ConversationStore.find(convs, stored.conversationId);
+            canRetry = conv != null
+                    && MessageMenuLogic.canRetry(conv.messages, stored.index);
+        }
+        List<String> labels = MessageMenuLogic.options(ref.role,
+                stored != null, menuFile != null && menuFile.exists(),
+                canRetry, busy);
+        dialog()
+                .setTitle("Opsi pesan")
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    String action = labels.get(which);
+                    switch (action) {
+                        case MessageMenuLogic.COPY:
+                            copyMessageText(ref.content);
+                            break;
+                        case MessageMenuLogic.SHARE_TEXT:
+                            shareMessageText(ref.content);
+                            break;
+                        case MessageMenuLogic.SAVE_FILE:
+                            if (menuFile != null) {
+                                saveMediaFileToGallery(menuFile, true);
+                            }
+                            break;
+                        case MessageMenuLogic.SHARE_FILE:
+                            if (menuFile != null) shareMediaFile(menuFile);
+                            break;
+                        case MessageMenuLogic.RESEND:
+                            resendUserMessage(ref.content);
+                            break;
+                        case MessageMenuLogic.RETRY:
+                        case MessageMenuLogic.RETRY_GENERATE:
+                            retryAssistantMessage(stored);
+                            break;
+                        case MessageMenuLogic.DELETE:
+                            confirmDeleteMessage(stored, menuFile != null);
+                            break;
+                        default:
+                            break;
+                    }
+                })
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    /** Bubble sementara dicocokkan ke pesan tersimpan terakhir yang persis. */
+    private MessageRef resolveStoredMessage(MessageRef ref) {
+        if (ref == null || ref.conversationId == null) return null;
+        List<ConversationStore.Conversation> convs =
+                ConversationStore.loadAll(this);
+        ConversationStore.Conversation conv =
+                ConversationStore.find(convs, ref.conversationId);
+        if (conv == null) return null;
+        int index = MessageMenuLogic.findExactIndex(conv.messages,
+                ref.index, ref.role, ref.content, ref.ts);
+        if (index < 0) return null;
+        ConversationStore.Msg msg = conv.messages.get(index);
+        return new MessageRef(conv.id, index, msg.role, msg.content, msg.ts);
+    }
+
+    private void copyMessageText(String content) {
+        ClipboardManager clipboard = (ClipboardManager)
+                getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) return;
+        clipboard.setPrimaryClip(ClipData.newPlainText(
+                "Mz Local Agent", content == null ? "" : content));
+        Toast.makeText(this, I18n.tr(this, "Pesan tersalin"),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void shareMessageText(String content) {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TEXT, content == null ? "" : content);
+        try {
+            startActivity(Intent.createChooser(intent,
+                    I18n.tr(this, "Bagikan pesan")));
+        } catch (Exception e) {
+            showError("Tidak ada aplikasi untuk membagikan pesan.");
+        }
+    }
+
+    private void confirmDeleteMessage(MessageRef ref, boolean hasFile) {
+        if (ref == null) return;
+        String preview = ref.content.replace('\n', ' ').trim();
+        if (preview.length() > 120) {
+            preview = preview.substring(0, 117).trim() + "…";
+        }
+        dialog()
+                .setTitle("Hapus pesan ini?")
+                .setMessage("\"" + preview + "\" akan dihapus dari "
+                        + "percakapan ini."
+                        + (hasFile
+                                ? " File hasilnya tetap ada di Galeri."
+                                : ""))
+                .setPositiveButton("Hapus", (d, w) -> deleteMessage(ref))
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    private void deleteMessage(MessageRef ref) {
+        if (generating || mediaBusy || AgentService.hasPendingLocal(this)) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Tunggu proses selesai dulu untuk menghapus pesan."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<ConversationStore.Conversation> convs =
+                ConversationStore.loadAll(this);
+        ConversationStore.Conversation conv =
+                ConversationStore.find(convs, ref.conversationId);
+        if (conv == null) return;
+        int index = MessageMenuLogic.findExactIndex(conv.messages,
+                ref.index, ref.role, ref.content, ref.ts);
+        if (index < 0) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Pesan sudah tidak ada di percakapan."),
+                    Toast.LENGTH_SHORT).show();
+            renderActiveConversation();
+            return;
+        }
+        conv.messages.remove(index);
+        conv.updated = System.currentTimeMillis();
+        if (conv.messages.isEmpty()) conv.title = "Percakapan baru";
+        ConversationStore.saveAll(this, convs, activeConversationId);
+        if (conv.id.equals(activeConversationId)) {
+            renderActiveConversation();
+        }
+        refreshConversationList();
+        Toast.makeText(this, I18n.tr(this, "Pesan dihapus"),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void resendUserMessage(String content) {
+        if (generating || mediaBusy || AgentService.hasPendingLocal(this)) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Tunggu proses selesai dulu untuk mengirim ulang."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        MessageMenuLogic.ResendPrompt resend =
+                MessageMenuLogic.parseResend(content);
+        if (resend == null) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Pesan lampiran ini tidak bisa dikirim ulang dari teksnya saja."),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        clearAttachment();
+        setComposerCategory(resend.category);
+        input.setText(resend.prompt);
+        input.setSelection(input.getText().length());
+        onComposerSend();
+    }
+
+    /**
+     * Ulangi jawaban terakhir: pasangan prompt+ jawaban lama diganti
+     * satu kiriman baru, jadi prompt user tidak dobel di riwayat.
+     * Bila generate berikutnya dibatalkan di konfirmasi biaya, prompt
+     * tetap ada di composer dan bisa dikirim manual.
+     */
+    private void retryAssistantMessage(MessageRef ref) {
+        if (ref == null || generating || mediaBusy
+                || AgentService.hasPendingLocal(this)) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Tunggu proses selesai dulu untuk mengulangi jawaban."),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<ConversationStore.Conversation> convs =
+                ConversationStore.loadAll(this);
+        ConversationStore.Conversation conv =
+                ConversationStore.find(convs, ref.conversationId);
+        if (conv == null) return;
+        int index = MessageMenuLogic.findExactIndex(conv.messages,
+                ref.index, ref.role, ref.content, ref.ts);
+        if (!MessageMenuLogic.canRetry(conv.messages, index)) {
+            Toast.makeText(this, I18n.tr(this,
+                    "Jawaban ini tidak bisa diulangi dari menu pesan."),
+                    Toast.LENGTH_LONG).show();
+            renderActiveConversation();
+            return;
+        }
+        String prompt = conv.messages.get(index - 1).content;
+        conv.messages.remove(index);
+        conv.messages.remove(index - 1);
+        conv.updated = System.currentTimeMillis();
+        ConversationStore.saveAll(this, convs, activeConversationId);
+        renderActiveConversation();
+        refreshConversationList();
+        resendUserMessage(prompt);
     }
 
     private void addInfoBubble(String text) {
@@ -8351,6 +8747,10 @@ public class MainActivity extends Activity {
      * untuk audio/video). File ada di folder media (Galeri + backup).
      */
     private void addMediaBubble(File f) {
+        addMediaBubble(f, null);
+    }
+
+    private void addMediaBubble(File f, MessageRef ref) {
         if (f == null || !f.exists()) return;
         String name = f.getName().toLowerCase(Locale.US);
         boolean video = name.endsWith(".mp4");
@@ -8365,6 +8765,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.setMargins(dp(2), dp(4), dp(2), dp(4));
         col.setLayoutParams(clp);
+        attachFileLongPress(col, ref, f);
         if (!video && !audio) {
             Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
             if (bmp != null) {
@@ -8381,6 +8782,7 @@ public class MainActivity extends Activity {
                                 view.getHeight(), dp(12));
                     }
                 });
+                attachFileLongPress(iv, ref, f);
                 col.addView(iv);
             }
         }
@@ -8388,6 +8790,7 @@ public class MainActivity extends Activity {
         TextView label = label(kindLabel + " — " + f.getName()
                 + " (" + humanSize(f.length()) + ")", 12, C_MUTED, false);
         label.setPadding(0, dp(6), 0, dp(2));
+        attachFileLongPress(label, ref, f);
         col.addView(label);
         LinearLayout actions = row();
         if (video) {
@@ -8409,6 +8812,7 @@ public class MainActivity extends Activity {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.HORIZONTAL);
         wrap.setGravity(Gravity.START);
+        attachFileLongPress(wrap, ref, f);
         wrap.addView(col);
         chatBox.addView(wrap);
     }

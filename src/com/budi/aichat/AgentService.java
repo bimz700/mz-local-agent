@@ -254,14 +254,18 @@ public class AgentService extends Service {
 
     public static JSONArray loadTasks(Context ctx) {
         try {
-            return new JSONArray(AppState.prefs(ctx).getString("agent_tasks", "[]"));
-        } catch (Exception e) {
+            String raw = AppState.prefs(ctx).getString("agent_tasks", "[]");
+            return new JSONArray(raw == null ? "[]" : raw);
+        } catch (Throwable e) {
             return new JSONArray();
         }
     }
 
     public static void saveTasks(Context ctx, JSONArray tasks) {
-        AppState.prefs(ctx).edit().putString("agent_tasks", tasks.toString()).apply();
+        try {
+            AppState.prefs(ctx).edit()
+                    .putString("agent_tasks", tasks.toString()).apply();
+        } catch (Throwable ignored) {}
     }
 
     private static void updateTaskFields(Context ctx, long id, JSONObject fields) {

@@ -103,13 +103,13 @@ public final class MemoryStore {
             Parsed parsed = parseJson(text);
             entries.addAll(parsed.entries);
             enabled = parsed.enabled;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             // Jangan timpa diam-diam: simpan file rusak untuk diselamatkan manual.
             try {
                 File bak = new File(dir, FILE_NAME + ".corrupt-"
                         + System.currentTimeMillis() + ".bak");
                 if (!file.renameTo(bak)) file.delete();
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
             entries.clear();
             enabled = true;
         }
@@ -480,7 +480,7 @@ public final class MemoryStore {
         if (t.length() > MAX_TEXT_CHARS) t = t.substring(0, MAX_TEXT_CHARS).trim();
         try {
             return new MemoryStore(ctx).add(t);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return null;
         }
     }
@@ -491,7 +491,7 @@ public final class MemoryStore {
         if (t.length() > MAX_TEXT_CHARS) t = t.substring(0, MAX_TEXT_CHARS).trim();
         try {
             return new MemoryStore(ctx).update(id, t);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return null;
         }
     }
@@ -517,7 +517,7 @@ public final class MemoryStore {
     public static int importJson(Context ctx, String json) {
         try {
             return new MemoryStore(ctx).importJson(json, true);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             return 0;
         }
     }
