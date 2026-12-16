@@ -20,7 +20,7 @@ case "$VARIANT" in
   legacy) PKG="com.budi.aichat"; LABEL="AI Chat Semua Mode"; ICON="@drawable/ic_launcher"
           DEFAULT_OUT="$HOME/workspace/your_files/ai-chat-apk/1-update-lama-ekspor-v0.8.apk" ;;
   mz)     PKG="com.mz.agent"; LABEL="Mz Local Agent"; ICON="@mipmap/ic_launcher"
-          DEFAULT_OUT="$HOME/workspace/your_files/ai-chat-apk/MzLocalAgent-v1.8.8.apk" ;;
+          DEFAULT_OUT="$HOME/workspace/your_files/ai-chat-apk/MzLocalAgent-v1.8.9.apk" ;;
   *) echo "VARIANT tidak dikenal: $VARIANT (legacy|mz)"; exit 1 ;;
 esac
 OUT="${OUT:-$DEFAULT_OUT}"
