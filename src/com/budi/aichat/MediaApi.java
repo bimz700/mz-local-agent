@@ -395,10 +395,19 @@ public final class MediaApi {
 
     public static JSONObject buildElevenLabsPayload(String model, String text)
             throws Exception {
+        // Tempo santai + nada halus mendekati contoh natural:
+        // stability cukup, style rendah, speed sedikit di bawah 1.
+        JSONObject voiceSettings = new JSONObject()
+                .put("stability", 0.55)
+                .put("similarity_boost", 0.8)
+                .put("style", 0.15)
+                .put("speed", 0.95)
+                .put("use_speaker_boost", true);
         return new JSONObject()
                 .put("text", text)
                 .put("model_id", model == null || model.trim().isEmpty()
-                        ? "eleven_multilingual_v2" : model.trim());
+                        ? "eleven_multilingual_v2" : model.trim())
+                .put("voice_settings", voiceSettings);
     }
 
     public static JSONObject buildGeminiTtsPayload(String voice, String text)

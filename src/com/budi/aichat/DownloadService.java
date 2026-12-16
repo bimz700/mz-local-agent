@@ -24,7 +24,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Download model GGUF di background (foreground service tipe dataSync).
+ * Download paket model di background (foreground service tipe dataSync).
+ * Satu entri katalog = satu paket: semua file-nya (model + pasangan
+ * wajib) diunduh berurutan dalam satu job dengan progress gabungan;
+ * file yang sudah lengkap dilewati (migrasi file lama user).
  * State disimpan di prefs agar bisa dilanjutkan setelah proses mati / restart:
  *   dl_state: idle | downloading | paused | waiting_wifi | error | done
  *   dl_model_id (id katalog AppState.CATALOG), dl_done, dl_total, dl_error,
@@ -76,10 +79,17 @@ public class DownloadService extends Service {
     public static void cleanupPartial(Context ctx) {
         AppState.CatalogModel m = AppState.catalogById(
                 AppState.prefs(ctx).getString("dl_model_id", "qwen2.5-1.5b"));
-        SegmentedDownloader.deletePartial(
-                new File(AppState.modelsDir(ctx), m.file + ".part"));
+        // Hapus file sebagian semua file paket; file yang sudah
+        // lengkap dipertahankan agar bisa dilengkapi nanti.
+        for (AppState.PackageFile pf : m.files) {
+            SegmentedDownloader.deletePartial(
+                    new File(AppState.modelsDir(ctx), pf.file + ".part"));
+        }
         AppState.prefs(ctx).edit().putString("dl_state", "idle")
-                .putLong("dl_done", 0).putLong("dl_speed", 0).apply();
+                .putLong("dl_done",
+                        AppState.packageBytes(m, AppState.modelsDir(ctx)))
+                .putLong("dl_total", m.size)
+                .putLong("dl_speed", 0).apply();
     }
 
     /** Lanjutkan download model yang tercatat di prefs (dl_model_id). */
@@ -190,32 +200,42 @@ public class DownloadService extends Service {
     }
 
     /** Callback progress: kecepatan EMA + prefs + notifikasi, throttle ~750ms. */
+    /**
+     * Progress satu file diterjemahkan ke progress gabungan paket:
+     * offset = byte paket di luar file ini (file lengkap + parsial
+     * lain), total = ukuran total paket.
+     */
     private final class ProgressReporter implements SegmentedDownloader.Progress {
-        private final AppState.CatalogModel m;
+        private final long offset;
+        private final long packageTotal;
         private long lastUi = 0;
         private long lastBytes = -1;
         private long lastTime = 0;
         private long speed = 0;
 
-        ProgressReporter(AppState.CatalogModel m) { this.m = m; }
+        ProgressReporter(long offset, long packageTotal) {
+            this.offset = offset;
+            this.packageTotal = packageTotal;
+        }
 
         @Override
         public synchronized void onProgress(long done, long total) {
+            long combined = Math.min(packageTotal, offset + done);
             long now = System.currentTimeMillis();
             if (lastBytes < 0) {
-                lastBytes = done;
+                lastBytes = combined;
                 lastTime = now;
             }
-            if (now - lastUi < 750 && done < total) return;
+            if (now - lastUi < 750 && combined < packageTotal) return;
             long dt = Math.max(1, now - lastTime);
-            long inst = Math.max(0, (done - lastBytes) * 1000 / dt);
+            long inst = Math.max(0, (combined - lastBytes) * 1000 / dt);
             speed = speed == 0 ? inst : (speed * 3 + inst) / 4;
-            lastBytes = done;
+            lastBytes = combined;
             lastTime = now;
             lastUi = now;
-            setProgress(done, total, speed);
-            updateNotification(progressText(done, total, speed),
-                    (int) (done * 100 / Math.max(1, total)), true);
+            setProgress(combined, packageTotal, speed);
+            updateNotification(progressText(combined, packageTotal, speed),
+                    (int) (combined * 100 / Math.max(1, packageTotal)), true);
         }
     }
 
@@ -223,117 +243,29 @@ public class DownloadService extends Service {
         workerRunning = true;
         AppState.CatalogModel m = model();
         File dir = AppState.modelsDir(this);
-        File part = new File(dir, m.file + ".part");
-        File dest = new File(dir, m.file);
         acquireWakeLock();
-        int noProgressRetries = 0;
-        long lastDone = -1;
         try {
-            while (true) {
-                if (cancelRequested) {
-                    SegmentedDownloader.deletePartial(part);
-                    setProgress(0, m.size, 0);
-                    setState("idle", "");
-                    notifySimple("Download dibatalkan",
-                            "Download " + m.name + " dibatalkan dan file sebagian dihapus.");
-                    break;
-                }
-                if (pauseRequested) {
-                    long done = SegmentedDownloader.downloadedBytes(part, m.size);
-                    setProgress(done, m.size, 0);
-                    setState("paused", "");
-                    notifyPaused();
-                    break;
-                }
-                // Opsi WiFi saja
-                if (prefs().getBoolean("dl_wifi_only", true) && !onWifi()) {
-                    long done = SegmentedDownloader.downloadedBytes(part, m.size);
-                    setProgress(done, m.size, 0);
-                    setState("waiting_wifi", "");
-                    updateNotification("Menunggu WiFi untuk download model…",
-                            percent(m, done), true);
-                    for (int i = 0; i < 15 && !pauseRequested && !cancelRequested; i++) {
-                        sleepQuiet(1000);
-                    }
-                    continue;
-                }
-                long existing = SegmentedDownloader.downloadedBytes(part, m.size);
-                // Cek storage: sisa download + ruang aman 100 MB. Bila file
-                // segmen sudah disiapkan sebesar total, ruangnya sudah
-                // terhitung di file itu, jadi cukup margin kecil.
-                long remaining = Math.max(0, m.size - existing);
-                boolean prepared = SegmentedDownloader.metaFileFor(part).exists()
-                        && part.exists() && part.length() >= m.size;
-                long need = prepared ? 50L * 1024 * 1024
-                        : remaining + 100L * 1024 * 1024;
-                if (dir.getUsableSpace() < need) {
-                    setState("error", "Storage tidak cukup. Butuh sekitar "
-                            + AppState.humanSize(need)
-                            + " ruang kosong, tersedia " + AppState.humanSize(dir.getUsableSpace()) + ".");
-                    notifySimple("Download model gagal", prefs().getString("dl_error", ""));
-                    break;
-                }
-
-                setState("downloading", "");
-                setProgress(existing, m.size, 0);
-                ProgressReporter reporter = new ProgressReporter(m);
-                SegmentedDownloader.Outcome outcome = new SegmentedDownloader(
-                        m.url, part, m.size, control(), reporter).download();
-                if (outcome.result == SegmentedDownloader.Result.RANGE_UNSUPPORTED
-                        || outcome.result == SegmentedDownloader.Result.FAILED) {
-                    if (pauseRequested || cancelRequested) continue;
-                    // Fallback satu koneksi (server tanpa Range / segmen
-                    // gagal berulang): lanjut dari awalan utuh.
-                    outcome = SegmentedDownloader.singleStreamDownload(
-                            m.url, part, m.size, control(), reporter);
-                }
-                long doneNow = SegmentedDownloader.downloadedBytes(part, m.size);
-                setProgress(doneNow, m.size, 0);
-                switch (outcome.result) {
-                    case COMPLETE:
-                        finishDownload(m, part, dest);
-                        return;
-                    case STOPPED:
-                        continue; // loop atas menangani pause/cancel
-                    default:
-                        break;
-                }
-                // Gagal/terputus: coba lagi setelah jeda, menyerah bila
-                // tidak ada progres sama sekali beberapa kali.
-                if (doneNow == lastDone) {
-                    if (++noProgressRetries >= 3) {
-                        String msg = outcome.error != null ? outcome.error
-                                : "Download tidak maju-maju";
-                        setState("error", msg + " (berhenti di "
-                                + AppState.humanSize(doneNow)
-                                + "). Cek koneksi lalu tekan Lanjut download untuk resume.");
-                        notifySimple("Download model terputus", prefs().getString("dl_error", ""));
-                        return;
-                    }
-                } else {
-                    noProgressRetries = 0;
-                    lastDone = doneNow;
-                }
-                updateNotification("Koneksi terputus, mencoba lanjut… "
-                                + progressText(doneNow, m.size, 0),
-                        percent(m, doneNow), true);
-                for (int i = 0; i < 5 && !pauseRequested && !cancelRequested; i++) {
-                    sleepQuiet(1000);
-                }
+            // Satu paket: unduh berurutan file yang belum lengkap.
+            // File lama yang sudah lengkap (mis. Piper .onnx user)
+            // dilewati; hanya yang kurang yang diunduh.
+            for (AppState.PackageFile pf : m.files) {
+                if (AppState.packageFileComplete(pf, dir)) continue;
+                if (!downloadOneFile(m, pf, dir)) return;
             }
+            if (cancelRequested || pauseRequested) return;
+            finishPackage(m, dir);
         } catch (Exception e) {
             if (cancelRequested) {
-                SegmentedDownloader.deletePartial(part);
-                setProgress(0, m.size, 0);
-                setState("idle", "");
+                cleanupPartial(this);
                 notifySimple("Download dibatalkan",
                         "Download " + m.name + " dibatalkan dan file sebagian dihapus.");
             } else if (pauseRequested) {
-                setProgress(SegmentedDownloader.downloadedBytes(part, m.size), m.size, 0);
+                setProgress(AppState.packageBytes(m, dir), m.size, 0);
                 setState("paused", "");
                 notifyPaused();
             } else {
-                String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                String msg = e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage();
                 setState("error", msg);
                 notifySimple("Download model terputus",
                         msg + "\nKetuk untuk membuka aplikasi dan melanjutkan (resume).");
@@ -346,27 +278,160 @@ public class DownloadService extends Service {
         }
     }
 
-    /** Verifikasi ukuran persis + magic GGUF (+ SHA256 bila katalog punya), lalu rename. */
-    private boolean finishDownload(AppState.CatalogModel m, File part, File dest) {
-        if (part.length() != m.size) {
-            setState("error", "Ukuran file tidak cocok (" + AppState.humanSize(part.length())
-                    + " dari " + AppState.humanSize(m.size)
+    /**
+     * Unduh satu file paket sampai lengkap. @return false bila job
+     * harus berhenti (pause/batal/error/storage/wifi menunggu tetap
+     * di dalam loop); true bila file ini selesai, lanjut file berikut.
+     */
+    private boolean downloadOneFile(AppState.CatalogModel m,
+                                    AppState.PackageFile pf, File dir) {
+        File part = new File(dir, pf.file + ".part");
+        File dest = new File(dir, pf.file);
+        int noProgressRetries = 0;
+        long lastDone = -1;
+        while (true) {
+            if (cancelRequested) {
+                cleanupPartial(this);
+                notifySimple("Download dibatalkan",
+                        "Download " + m.name + " dibatalkan dan file sebagian "
+                                + "dihapus. File paket yang sudah lengkap tetap "
+                                + "disimpan dan bisa dilengkapi nanti.");
+                return false;
+            }
+            if (pauseRequested) {
+                setProgress(AppState.packageBytes(m, dir), m.size, 0);
+                setState("paused", "");
+                notifyPaused();
+                return false;
+            }
+            if (prefs().getBoolean("dl_wifi_only", true) && !onWifi()) {
+                long done = AppState.packageBytes(m, dir);
+                setProgress(done, m.size, 0);
+                setState("waiting_wifi", "");
+                updateNotification("Menunggu WiFi untuk download model…",
+                        percent(m, done), true);
+                for (int i = 0; i < 15 && !pauseRequested && !cancelRequested; i++) {
+                    sleepQuiet(1000);
+                }
+                continue;
+            }
+            // Storage: sisa seluruh paket + ruang aman. Bagian yang
+            // sudah disiapkan sebagai file .part sebesar total tidak
+            // dihitung dobel.
+            long packageDone = AppState.packageBytes(m, dir);
+            long remaining = Math.max(0, m.size - packageDone);
+            long prepared = 0;
+            for (AppState.PackageFile f : m.files) {
+                File fp = new File(dir, f.file + ".part");
+                if (SegmentedDownloader.metaFileFor(fp).exists()
+                        && fp.exists() && fp.length() >= f.size
+                        && !AppState.packageFileComplete(f, dir)) {
+                    prepared += Math.max(0, f.size
+                            - SegmentedDownloader.downloadedBytes(fp, f.size));
+                }
+            }
+            long need = Math.max(0, remaining - prepared)
+                    + 100L * 1024 * 1024;
+            if (dir.getUsableSpace() < need) {
+                setState("error", "Storage tidak cukup. Butuh sekitar "
+                        + AppState.humanSize(need)
+                        + " ruang kosong, tersedia "
+                        + AppState.humanSize(dir.getUsableSpace()) + ".");
+                notifySimple("Download model gagal", prefs().getString("dl_error", ""));
+                return false;
+            }
+
+            long offset = Math.max(0, packageDone
+                    - SegmentedDownloader.downloadedBytes(part, pf.size));
+            setState("downloading", "");
+            setProgress(packageDone, m.size, 0);
+            ProgressReporter reporter = new ProgressReporter(offset, m.size);
+            // File pendamping kecil (tokens.txt <1 KB dsb): langsung
+            // satu koneksi tanpa Range — server sering menjawab 200
+            // untuk Range file sekecil ini dan jalur segmen hanya
+            // menambah titik gagal. Retry-nya di loop bawah.
+            SegmentedDownloader.Outcome outcome = pf.size < 1024L * 1024
+                    ? SegmentedDownloader.singleStreamDownload(
+                            pf.url, part, pf.size, control(), reporter)
+                    : new SegmentedDownloader(
+                            pf.url, part, pf.size, control(), reporter).download();
+            if (pf.size >= 1024L * 1024
+                    && (outcome.result == SegmentedDownloader.Result.RANGE_UNSUPPORTED
+                    || outcome.result == SegmentedDownloader.Result.FAILED)) {
+                if (pauseRequested || cancelRequested) continue;
+                outcome = SegmentedDownloader.singleStreamDownload(
+                        pf.url, part, pf.size, control(), reporter);
+            }
+            long doneNow = SegmentedDownloader.downloadedBytes(part, pf.size);
+            setProgress(AppState.packageBytes(m, dir), m.size, 0);
+            switch (outcome.result) {
+                case COMPLETE:
+                    return finishOneFile(m, pf, part, dest);
+                case STOPPED:
+                    continue;
+                default:
+                    break;
+            }
+            if (doneNow == lastDone) {
+                // File kecil murah diulang: beri kesempatan lebih
+                // banyak sebelum menyerah (redirect/kuota sesaat HF).
+                int maxRetries = pf.size < 1024L * 1024 ? 6 : 3;
+                if (++noProgressRetries >= maxRetries) {
+                    String msg = outcome.error != null ? outcome.error
+                            : "Download tidak maju-maju";
+                    setState("error", msg + " (berhenti di "
+                            + AppState.humanSize(AppState.packageBytes(m, dir))
+                            + " dari paket " + AppState.humanSize(m.size)
+                            + "). Cek koneksi lalu tekan Lanjut untuk resume.");
+                    notifySimple("Download model terputus",
+                            prefs().getString("dl_error", ""));
+                    return false;
+                }
+            } else {
+                noProgressRetries = 0;
+                lastDone = doneNow;
+            }
+            long combined = AppState.packageBytes(m, dir);
+            updateNotification("Koneksi terputus, mencoba lanjut… "
+                            + progressText(combined, m.size, 0),
+                    percent(m, combined), true);
+            for (int i = 0; i < 5 && !pauseRequested && !cancelRequested; i++) {
+                sleepQuiet(1000);
+            }
+        }
+    }
+
+    /** Verifikasi satu file paket (ukuran+format+SHA256), lalu rename. */
+    private boolean finishOneFile(AppState.CatalogModel m,
+                                  AppState.PackageFile pf, File part, File dest) {
+        if (part.length() != pf.size) {
+            setState("error", "Ukuran file " + pf.file + " tidak cocok ("
+                    + AppState.humanSize(part.length()) + " dari "
+                    + AppState.humanSize(pf.size)
                     + "). Download lagi untuk melanjutkan/memverifikasi.");
             notifySimple("Download model belum beres", prefs().getString("dl_error", ""));
             return false;
         }
-        if (!AppState.isGguf(part)) {
-            setState("error", "File hasil download bukan GGUF yang valid (mungkin korup). "
-                    + "Batalkan/hapus file sebagian lalu download ulang.");
+        if (!AppState.isValidPackageFile(pf, part)) {
+            // Hapus .part yang sudah seukuran tapi tidak valid:
+            // kalau dipertahankan, Lanjut menganggapnya lengkap,
+            // validasi gagal lagi, dan download berputar selamanya
+            // di "100% · kurang 1 file". Dihapus = Lanjut benar-benar
+            // mengunduh ulang file ini saja.
+            SegmentedDownloader.deletePartial(part);
+            setState("error", "File " + pf.file + " hasil download tidak valid "
+                    + "untuk formatnya (mungkin korup) dan sudah dihapus. "
+                    + "Tekan Lanjut untuk mengunduh ulang file ini.");
             notifySimple("Model korup", prefs().getString("dl_error", ""));
             return false;
         }
-        if (m.sha256 != null && !m.sha256.isEmpty()) {
-            updateNotification("Memverifikasi SHA256 " + m.name + "…", -1, false);
+        if (pf.sha256 != null && !pf.sha256.isEmpty()) {
+            updateNotification("Memverifikasi SHA256 " + pf.file + "…", -1, false);
             String actual = sha256Streaming(part);
-            if (actual == null || !actual.equalsIgnoreCase(m.sha256)) {
-                setState("error", "SHA256 tidak cocok untuk " + m.name
-                        + " (file korup/berbeda). Batalkan/hapus file sebagian lalu download ulang.");
+            if (actual == null || !actual.equalsIgnoreCase(pf.sha256)) {
+                setState("error", "SHA256 tidak cocok untuk " + pf.file
+                        + " (file korup/berbeda). Batalkan/hapus file sebagian "
+                        + "lalu download ulang.");
                 notifySimple("Verifikasi model gagal", prefs().getString("dl_error", ""));
                 return false;
             }
@@ -379,14 +444,42 @@ public class DownloadService extends Service {
         }
         File meta = SegmentedDownloader.metaFileFor(part);
         if (meta.exists()) meta.delete();
-        prefs().edit().putString("local_model", m.file).apply();
-        setProgress(dest.length(), dest.length(), 0);
-        setState("done", "");
-        notifySimple("Model local siap",
-                m.name + " (" + AppState.humanSize(dest.length())
-                        + ") selesai diunduh dan jadi model aktif. Mode Local Offline "
-                        + "sekarang bisa dipakai tanpa internet.");
+        setProgress(AppState.packageBytes(m, AppState.modelsDir(this)), m.size, 0);
         return true;
+    }
+
+    /** Semua file paket lengkap: barulah status selesai. */
+    private void finishPackage(AppState.CatalogModel m, File dir) {
+        if (!AppState.packageComplete(m, dir)) {
+            setState("error", "Paket " + m.name + " belum lengkap ("
+                    + AppState.packageCompleteCount(m, dir) + " dari "
+                    + m.files.length + " file). Tekan Lengkapi untuk "
+                    + "mengunduh yang kurang.");
+            notifySimple("Paket model belum lengkap",
+                    prefs().getString("dl_error", ""));
+            return;
+        }
+        // Model chat teks jadi model local aktif; model kategori
+        // yang mesinnya jalan (Piper TTS) jadi pilihan kategori aktif.
+        if (!m.isCategoryModel() && m.engineReady) {
+            prefs().edit().putString("local_model", m.file).apply();
+        } else if (m.isCategoryModel() && m.engineReady) {
+            prefs().edit().putString(
+                    CategoryLogic.categorySourceKey(m.category),
+                    "local:" + m.id).apply();
+        }
+        setProgress(m.size, m.size, 0);
+        setState("done", "");
+        notifySimple(m.isCategoryModel() ? "Paket model terdownload lengkap"
+                        : "Model local siap",
+                m.name + " (" + AppState.humanSize(m.size)
+                        + ", " + m.files.length + " file) selesai diunduh."
+                        + (m.isCategoryModel() && !m.engineReady
+                                ? " " + m.engineStatus + ". Yang berfungsi "
+                                        + "sekarang: "
+                                        + AppState.workingPathText(m.category) + "."
+                                : " Jadi model aktif. Sekarang bisa dipakai "
+                                        + "tanpa internet."));
     }
 
     private int percent(AppState.CatalogModel m, long done) {
@@ -469,8 +562,7 @@ public class DownloadService extends Service {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
         AppState.CatalogModel m = model();
-        File part = new File(AppState.modelsDir(this), m.file + ".part");
-        long done = SegmentedDownloader.downloadedBytes(part, m.size);
+        long done = AppState.packageBytes(m, AppState.modelsDir(this));
         Notification n = new Notification.Builder(this, AppState.CH_DOWNLOAD)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(I18n.tr(this, "Download model dijeda"))

@@ -3025,10 +3025,10 @@ public class MainActivity extends Activity {
         // tanpa espeak/GPL) sudah dibundel, jadi setelah download
         // model langsung bisa dipakai offline (Pakai/Play aktif).
         LinearLayout ttsWarn = card(); ttsBody.addView(ttsWarn);
-        ttsWarn.addView(caption("Model suara Piper bisa dipakai "
-                + "offline setelah didownload: mesinnya sudah ada di "
-                + "aplikasi. Download suara yang kamu mau, lalu tekan "
-                + "Pakai atau Play untuk mendengar sample-nya."));
+        ttsWarn.addView(caption("Suara Bahasa Indonesia di urutan "
+                + "atas: Supertonic kualitas terbaik, Piper paling "
+                + "ringan. Semua bisa dipakai offline setelah "
+                + "didownload, lalu tekan Pakai atau Play."));
         ttsCatalogToggleBtn = button("", C_SURFACE2, C_TEXT);
         ttsCatalogToggleBtn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         ttsCatalogToggleBtn.setOnClickListener(v -> {
@@ -3146,15 +3146,41 @@ public class MainActivity extends Activity {
         applyTierFilter(category);
     }
 
-    /** Urut tingkat Ringan..Uncensored, lalu ukuran paket. */
+    /**
+     * Urut: rekomendasi Terbaik buat HP paling atas, lalu tingkat
+     * Ringan..Uncensored; TTS Bahasa Indonesia sebelum Inggris,
+     * lalu ukuran paket.
+     */
     private AppState.CatalogModel[] sortedByTier(
             AppState.CatalogModel[] models) {
         AppState.CatalogModel[] out = models.clone();
         java.util.Arrays.sort(out, (a, b) -> {
+            if (a.recommended != b.recommended) {
+                return a.recommended ? -1 : 1;
+            }
+            if (a.recommended && b.recommended) {
+                return a.name.compareTo(b.name);
+            }
             int d = Integer.compare(tierRank(a.tier), tierRank(b.tier));
-            return d != 0 ? d : Long.compare(a.size, b.size);
+            if (d != 0) return d;
+            int la = langRank(a.name), lb = langRank(b.name);
+            if (la != lb) return Integer.compare(la, lb);
+            boolean aF = a.name.contains("Cewek");
+            boolean bF = b.name.contains("Cewek");
+            if (aF != bF) return aF ? -1 : 1;
+            return Long.compare(a.size, b.size);
         });
         return out;
+    }
+
+    /** Urutan bahasa TTS: Indonesia, Jepang, English US, Arab, Mandarin. */
+    private int langRank(String name) {
+        if (name.startsWith("Bahasa Indonesia")) return 0;
+        if (name.startsWith("Bahasa Jepang")) return 1;
+        if (name.startsWith("English US")) return 2;
+        if (name.startsWith("Bahasa Arab")) return 3;
+        if (name.startsWith("Bahasa Mandarin")) return 4;
+        return 5;
     }
 
     private int tierRank(String tier) {
@@ -4123,7 +4149,8 @@ public class MainActivity extends Activity {
             String fail = null;
             try {
                 PiperTtsEngine.synthesize(this, m, modelsDir(),
-                        ModelSampleLogic.TTS_SAMPLE_TEXT, speed, out);
+                        ModelSampleLogic.ttsSampleForLanguage(
+                                PiperTtsEngine.languageOf(m)), speed, out);
             } catch (Throwable e) {
                 fail = e.getMessage() == null
                         ? e.getClass().getSimpleName() : e.getMessage();
@@ -6093,7 +6120,8 @@ public class MainActivity extends Activity {
         info.setOnClickListener(v -> showModelInfo(m));
         titleRow.addView(info);
         card.addView(titleRow);
-        TextView meta = label(m.tier + " · "
+        TextView meta = label((m.recommended
+                ? "Terbaik buat HP · " : "") + m.tier + " · "
                 + humanSize(m.size)
                 + (m.isPackage() ? " · paket " + m.files.length + " file" : "")
                 + " · RAM " + m.minRamGb + " GB+",

@@ -39,6 +39,14 @@ public final class ModelSampleLogic {
     public static final String TTS_SAMPLE_TEXT =
             "hai aku ai agent mu siap melayani";
 
+    /** Sample Play per bahasa suara (makna sama, bahasa suara itu). */
+    public static String ttsSampleForLanguage(String lang) {
+        if ("ja".equals(lang)) return "こんにちは、私はあなたのAIエージェントです。お手伝いする準備ができています。";
+        if ("ar".equals(lang)) return "مرحبا، أنا وكيل الذكاء الاصطناعي الخاص بك، وأنا جاهز لخدمتك.";
+        if ("zh".equals(lang)) return "你好，我是你的AI助手，随时准备为你服务。";
+        return TTS_SAMPLE_TEXT;
+    }
+
     /**
      * Prompt sample per kategori, dipakai local (Contoh) dan cloud
      * (Sample provider) agar tidak sama antar kategori.

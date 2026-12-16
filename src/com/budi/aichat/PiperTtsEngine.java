@@ -42,7 +42,32 @@ public final class PiperTtsEngine {
 
     /** Bahasa model dari id katalog: "id" atau "en". */
     public static String languageOf(AppState.CatalogModel m) {
-        return m != null && m.id.startsWith("piper-id") ? "id" : "en";
+        if (m == null) return "en";
+        if (m.id.startsWith("supertonic-")) {
+            String[] parts = m.id.split("-");
+            return parts.length > 1 ? parts[1] : "en";
+        }
+        if (m.id.startsWith("piper-zh")) return "zh";
+        if (m.id.startsWith("piper-id")) return "id";
+        return "en";
+    }
+
+    public static boolean isZhPiper(AppState.CatalogModel m) {
+        return m != null && m.id.startsWith("piper-zh");
+    }
+
+    public static boolean isSupertonic(AppState.CatalogModel m) {
+        return m != null && m.id.startsWith("supertonic-");
+    }
+
+    /**
+     * Kecepatan efektif: slider 100% sengaja dibuat wajar, tidak
+     * kecepetan. Piper lengthScale 1.18 (lihat createConfig) +
+     * faktor ini; slider tetap proporsional.
+     */
+    public static float effectiveSpeed(AppState.CatalogModel m, float speed) {
+        float base = speed > 0 ? speed : 1.0f;
+        return base * (isSupertonic(m) ? 0.92f : 0.95f);
     }
 
     /**
@@ -57,9 +82,13 @@ public final class PiperTtsEngine {
                                                File outWav) throws Exception {
         File[] files = validatePackage(m, modelsDir);
         File model = files[0];
-        File tokens = files[1];
-        String key = model.getAbsolutePath() + "|" + model.length()
-                + "|" + tokens.getAbsolutePath() + "|" + tokens.length();
+        File tokens = files.length > 1 ? files[1] : model;
+        StringBuilder kb = new StringBuilder(m.id);
+        for (File f : files) {
+            kb.append('|').append(f.getAbsolutePath())
+                    .append(':').append(f.length());
+        }
+        String key = kb.toString();
         if (cached == null || !key.equals(cachedKey)) {
             if (cached != null) {
                 try { cached.release(); } catch (Throwable ignored) {}
@@ -71,7 +100,11 @@ public final class PiperTtsEngine {
                 // AssetManager wajib null agar sherpa memakai
                 // newFromFile. AssetManager non-null membuat path
                 // absolut dicari di dalam APK dan native gagal dibuat.
-                cached = new OfflineTts(null, createConfig(model, tokens));
+                cached = new OfflineTts(null, isSupertonic(m)
+                        ? createSupertonicConfig(files)
+                        : isZhPiper(m)
+                        ? createZhConfig(files)
+                        : createConfig(model, tokens));
             } catch (Throwable e) {
                 throw new Exception("Mesin suara " + m.name
                         + " gagal dimulai. File modelnya mungkin rusak; "
@@ -80,16 +113,39 @@ public final class PiperTtsEngine {
             }
             cachedKey = key;
         }
-        int[][] codepoints = phonemeCodepoints(text, languageOf(m));
-        if (codepoints.length == 0) {
-            throw new Exception("Teksnya kosong, tulis dulu teks yang "
-                    + "mau dibacakan.");
+        float effSpeed = effectiveSpeed(m, speed);
+        GenerationConfig gen;
+        String genText;
+        if (isZhPiper(m)) {
+            genText = text == null ? "" : text.trim();
+            if (genText.isEmpty()) {
+                throw new Exception("Teksnya kosong, tulis dulu teks "
+                        + "yang mau dibacakan.");
+            }
+            gen = new GenerationConfig(0.35f, effSpeed, 0, null, 0, "",
+                    5, null, null, null);
+        } else if (isSupertonic(m)) {
+            // Supertonic membaca teks langsung (bukan fonem) dengan
+            // bahasa eksplisit; singkatan/angka dieja dulu agar jelas.
+            genText = expandForSpeech(text, languageOf(m));
+            if (genText.trim().isEmpty()) {
+                throw new Exception("Teksnya kosong, tulis dulu teks "
+                        + "yang mau dibacakan.");
+            }
+            gen = createSupertonicGenerationConfig(
+                    effSpeed, m.speakerId, languageOf(m));
+        } else {
+            int[][] codepoints = phonemeCodepoints(text, languageOf(m));
+            if (codepoints.length == 0) {
+                throw new Exception("Teksnya kosong, tulis dulu teks "
+                        + "yang mau dibacakan.");
+            }
+            genText = "";
+            gen = createGenerationConfig(effSpeed, codepoints);
         }
-        GenerationConfig gen = createGenerationConfig(
-                speed > 0 ? speed : 1.0f, codepoints);
         GeneratedAudio audio;
         try {
-            audio = cached.generateWithConfig("", gen);
+            audio = cached.generateWithConfig(genText, gen);
         } catch (Throwable e) {
             throw new Exception("Suara " + m.name + " gagal dibuat. "
                     + "Coba teks yang lebih pendek, atau hapus lalu "
@@ -113,6 +169,40 @@ public final class PiperTtsEngine {
      */
     public static File[] validatePackage(AppState.CatalogModel m,
                                          File modelsDir) throws Exception {
+        if (isSupertonic(m)) {
+            if (modelsDir == null || m.files.length < 7) {
+                throw new Exception("Paket model suara tidak lengkap. "
+                        + "Download dulu modelnya sampai selesai.");
+            }
+            File[] out = new File[m.files.length];
+            for (int i = 0; i < m.files.length; i++) {
+                out[i] = new File(modelsDir, m.files[i].file);
+                if (!out[i].isFile() || out[i].length() != m.files[i].size) {
+                    throw new Exception("File suara " + m.name
+                            + " belum lengkap atau rusak. Tekan "
+                            + "Lengkapi/Download ulang model ini, lalu "
+                            + "coba Play lagi.");
+                }
+            }
+            return out;
+        }
+        if (isZhPiper(m)) {
+            if (modelsDir == null || m.files.length < 6) {
+                throw new Exception("Paket model suara tidak lengkap. "
+                        + "Download dulu modelnya sampai selesai.");
+            }
+            File[] out = new File[m.files.length];
+            for (int i = 0; i < m.files.length; i++) {
+                out[i] = new File(modelsDir, m.files[i].file);
+                if (!out[i].isFile() || out[i].length() != m.files[i].size) {
+                    throw new Exception("File suara " + m.name
+                            + " belum lengkap atau rusak. Tekan "
+                            + "Lengkapi/Download ulang model ini, lalu "
+                            + "coba Play lagi.");
+                }
+            }
+            return out;
+        }
         if (m == null || m.files.length < 2 || modelsDir == null) {
             throw new Exception("Paket model suara tidak lengkap. "
                     + "Download dulu modelnya sampai selesai.");
@@ -133,21 +223,29 @@ public final class PiperTtsEngine {
         return new File[]{model, tokens};
     }
 
-    /** tokens.txt sherpa: tiap baris "simbol id", id 0..n-1 berurutan. */
-    static boolean isValidTokens(File tokens) {
+    /**
+     * tokens.txt sherpa: tiap baris "simbol id". Urutan baris TIDAK
+     * selalu menurut id: sebagian suara (LibriTTS/Kristin/Bryce/Cori)
+     * barisnya terurut simbol sehingga diawali "  3" (simbol spasi)
+     * dan id-nya acak. Yang wajib: id unik menutupi 0..n-1 persis
+     * dan simbol "_" ber-id 0 ada.
+     */
+    public static boolean isValidTokens(File tokens) {
         try {
             List<String> lines = Files.readAllLines(tokens.toPath(),
                     StandardCharsets.UTF_8);
             if (lines.size() < 20) return false;
-            for (int i = 0; i < lines.size(); i++) {
-                String line = lines.get(i);
+            boolean[] seen = new boolean[lines.size()];
+            boolean pad = false;
+            for (String line : lines) {
                 int sp = line.lastIndexOf(' ');
                 if (sp < 0) return false;
-                if (Integer.parseInt(line.substring(sp + 1).trim()) != i) {
-                    return false;
-                }
+                int id = Integer.parseInt(line.substring(sp + 1).trim());
+                if (id < 0 || id >= lines.size() || seen[id]) return false;
+                seen[id] = true;
+                if (id == 0 && "_".equals(line.substring(0, sp))) pad = true;
             }
-            return lines.get(0).startsWith("_ ");
+            return pad;
         } catch (Exception e) {
             return false;
         }
@@ -172,7 +270,7 @@ public final class PiperTtsEngine {
     public static OfflineTtsConfig createConfig(File model, File tokens) {
         OfflineTtsVitsModelConfig vits = new OfflineTtsVitsModelConfig(
                 model.getAbsolutePath(), "", tokens.getAbsolutePath(),
-                "", "", 0.667f, 0.8f, 1.0f);
+                "", "", 0.667f, 0.8f, 1.18f);
         OfflineTtsModelConfig modelConfig = new OfflineTtsModelConfig(
                 vits,
                 new OfflineTtsMatchaModelConfig(
@@ -189,14 +287,90 @@ public final class PiperTtsEngine {
                 new OfflineTtsSupertonicModelConfig(
                         "", "", "", "", "", "", ""),
                 2, false, "cpu");
-        return new OfflineTtsConfig(modelConfig, "", "", 1, 0.2f);
+        return new OfflineTtsConfig(modelConfig, "", "", 1, 0.35f);
     }
 
     /** GenerationConfig penuh: fonem dari G2P sendiri, tanpa lexicon. */
     public static GenerationConfig createGenerationConfig(
             float speed, int[][] codepoints) {
-        return new GenerationConfig(0.2f, speed, 0, null, 0, "", 5,
+        return new GenerationConfig(0.35f, speed, 0, null, 0, "", 5,
                 null, codepoints, null);
+    }
+
+    /**
+     * Konfigurasi Piper Mandarin: lexicon hanzi->fonem + FST
+     * angka/tanggal/telepon, teks hanzi dibaca langsung sherpa.
+     */
+    public static OfflineTtsConfig createZhConfig(File[] files) {
+        String model = "", tokens = "", lexicon = "";
+        StringBuilder fsts = new StringBuilder();
+        for (File f : files) {
+            String n = f.getName();
+            if (n.endsWith(".onnx")) model = f.getAbsolutePath();
+            else if (n.endsWith(".tokens.txt")) tokens = f.getAbsolutePath();
+            else if (n.endsWith(".lexicon.txt")) lexicon = f.getAbsolutePath();
+            else if (n.endsWith(".fst")) {
+                if (fsts.length() > 0) fsts.append(',');
+                fsts.append(f.getAbsolutePath());
+            }
+        }
+        OfflineTtsVitsModelConfig vits = new OfflineTtsVitsModelConfig(
+                model, lexicon, tokens, "", "", 0.667f, 0.8f, 1.18f);
+        OfflineTtsModelConfig modelConfig = new OfflineTtsModelConfig(
+                vits,
+                new OfflineTtsMatchaModelConfig(
+                        "", "", "", "", "", "", 0.667f, 1.0f),
+                new OfflineTtsKokoroModelConfig(
+                        "", "", "", "", "", "", "", 1.0f),
+                new OfflineTtsZipVoiceModelConfig(
+                        "", "", "", "", "", "", 0.1f, 0.5f, 0.1f, 1.0f),
+                new OfflineTtsKittenModelConfig(
+                        "", "", "", "", 1.0f, ""),
+                new OfflineTtsPocketModelConfig(
+                        "", "", "", "", "", "", "", 50),
+                new OfflineTtsSupertonicModelConfig(
+                        "", "", "", "", "", "", ""),
+                2, false, "cpu");
+        return new OfflineTtsConfig(modelConfig, fsts.toString(), "", 1,
+                0.35f);
+    }
+
+    /** Konfigurasi Supertonic 3 (paket 7 file sherpa-onnx). */
+    public static OfflineTtsConfig createSupertonicConfig(File[] files) {
+        java.util.Map<String, String> byName = new HashMap<>();
+        for (File f : files) byName.put(f.getName(), f.getAbsolutePath());
+        OfflineTtsSupertonicModelConfig sup = new OfflineTtsSupertonicModelConfig(
+                byName.getOrDefault("duration_predictor.int8.onnx", ""),
+                byName.getOrDefault("text_encoder.int8.onnx", ""),
+                byName.getOrDefault("vector_estimator.int8.onnx", ""),
+                byName.getOrDefault("vocoder.int8.onnx", ""),
+                byName.getOrDefault("tts.json", ""),
+                byName.getOrDefault("unicode_indexer.bin", ""),
+                byName.getOrDefault("voice.bin", ""));
+        OfflineTtsModelConfig modelConfig = new OfflineTtsModelConfig(
+                new OfflineTtsVitsModelConfig(
+                        "", "", "", "", "", 0.667f, 0.8f, 1.0f),
+                new OfflineTtsMatchaModelConfig(
+                        "", "", "", "", "", "", 0.667f, 1.0f),
+                new OfflineTtsKokoroModelConfig(
+                        "", "", "", "", "", "", "", 1.0f),
+                new OfflineTtsZipVoiceModelConfig(
+                        "", "", "", "", "", "", 0.1f, 0.5f, 0.1f, 1.0f),
+                new OfflineTtsKittenModelConfig(
+                        "", "", "", "", 1.0f, ""),
+                new OfflineTtsPocketModelConfig(
+                        "", "", "", "", "", "", "", 50),
+                sup, 2, false, "cpu");
+        return new OfflineTtsConfig(modelConfig, "", "", 1, 0.35f);
+    }
+
+    /** GenerationConfig Supertonic: sid suara + bahasa eksplisit. */
+    public static GenerationConfig createSupertonicGenerationConfig(
+            float speed, int sid, String lang) {
+        java.util.Map<String, String> extra = new HashMap<>();
+        extra.put("lang", lang);
+        return new GenerationConfig(0.35f, speed, sid, null, 0, "", 8,
+                extra, null, null);
     }
 
     /** Tulis WAV PCM16 mono dari sampel float [-1,1]. */
@@ -262,14 +436,16 @@ public final class PiperTtsEngine {
     /** Satu kalimat -> string fonem IPA (spasi antar kata). */
     public static String phonemize(String sentence, String lang) {
         StringBuilder out = new StringBuilder();
-        for (String raw : expandNumbers(sentence, lang).split("\\s+")) {
+        for (String raw : expandForSpeech(sentence, lang).split("\\s+")) {
             String word = raw.replaceAll("^[^\\p{L}']+|[^\\p{L}']+$", "");
             String tail = raw.endsWith(",") ? ","
                     : raw.endsWith(";") ? ";" : raw.endsWith(":") ? ":" : "";
             if (word.isEmpty()) continue;
             if (out.length() > 0) out.append(' ');
             out.append("id".equals(lang) ? wordId(word) : wordEn(word));
-            out.append(tail);
+            // Jeda tanda baca natural: fonem jeda terpisah spasi agar
+            // durasinya terbaca sebagai pause, bukan menempel kata.
+            if (!tail.isEmpty()) out.append(' ').append(tail);
         }
         return out.toString();
     }
@@ -329,6 +505,37 @@ public final class PiperTtsEngine {
         DICT_ID.put("chat", "tʃat");
         DICT_ID.put("online", "onlain");
         DICT_ID.put("offline", "oflain");
+        DICT_ID.put("benar", "bənar"); DICT_ID.put("besar", "bəsar");
+        DICT_ID.put("kecil", "kətʃil"); DICT_ID.put("cepat", "tʃəpat");
+        DICT_ID.put("dekat", "dəkat"); DICT_ID.put("senang", "sənaŋ");
+        DICT_ID.put("sedang", "sədaŋ"); DICT_ID.put("tentang", "təntaŋ");
+        DICT_ID.put("kerja", "kərdʒa"); DICT_ID.put("pergi", "pərɡi");
+        DICT_ID.put("bermain", "bərmain"); DICT_ID.put("belajar", "bəladʒar");
+        DICT_ID.put("membaca", "məmbatʃa");
+        DICT_ID.put("menulis", "mənulis");
+        DICT_ID.put("mendengar", "məndəŋar");
+        DICT_ID.put("berbicara", "bərbitʃara");
+        DICT_ID.put("sekolah", "səkolah"); DICT_ID.put("teman", "təman");
+        DICT_ID.put("enak", "enaʔ"); DICT_ID.put("sore", "sore");
+        DICT_ID.put("sate", "sate"); DICT_ID.put("meja", "medʒa");
+        DICT_ID.put("merah", "merah"); DICT_ID.put("sehat", "sehat");
+        DICT_ID.put("bebas", "bebas"); DICT_ID.put("lebar", "lebar");
+        DICT_ID.put("ketika", "kətika"); DICT_ID.put("segera", "səɡera");
+        DICT_ID.put("semua", "səmua"); DICT_ID.put("sendiri", "səndiri");
+        DICT_ID.put("sekarang", "səkaraŋ");
+        DICT_ID.put("kemarin", "kəmarin");
+        DICT_ID.put("besok", "besoʔ"); DICT_ID.put("nanti", "nanti");
+        DICT_ID.put("baik", "baɪʔ"); DICT_ID.put("naik", "naɪʔ");
+        DICT_ID.put("website", "websaɪt");
+        DICT_ID.put("download", "daʊnlod");
+        DICT_ID.put("upload", "aplod");
+        DICT_ID.put("update", "apdet");
+        DICT_ID.put("file", "fail"); DICT_ID.put("folder", "foldər");
+        DICT_ID.put("error", "eror"); DICT_ID.put("server", "sərvər");
+        DICT_ID.put("internet", "intərnet");
+        DICT_ID.put("komputer", "komputər");
+        DICT_ID.put("whatsapp", "watsap");
+        DICT_ID.put("handphone", "henpon");
 
         DICT_EN.put("hai", "haɪ");
         DICT_EN.put("aku", "ɑku");
@@ -429,18 +636,50 @@ public final class PiperTtsEngine {
                     case 'j': sb.append("dʒ"); break;
                     case 'y': sb.append('j'); break;
                     case 'g': sb.append('ɡ'); break;
-                    case 'e': sb.append('ə'); break;
+                    case 'e': sb.append(eSoundId(w, i)); break;
                     case 'q': sb.append('k'); break;
                     case 'x': sb.append("ks"); break;
                     case '\'': sb.append('ʔ'); break;
+                    case 'k':
+                        // k akhir kata = hentian glotal (tidak, untuk).
+                        sb.append(i == w.length() - 1 ? 'ʔ' : 'k');
+                        break;
                     default:
-                        if ("abdfhiklmnoprstuvwz".indexOf(c) >= 0) sb.append(c);
+                        if ("abdfhil mnoprstuvwz".replace(" ", "")
+                                .indexOf(c) >= 0) sb.append(c);
                         break;
                 }
                 i++;
             }
         }
         return sb.toString();
+    }
+
+    /**
+     * Bunyi e Bahasa Indonesia: pepet (ə) pada awalan me-/pe-/ber-/
+     * ter-/per-/se-/ke- dan suku tertutup awal, taling (e) pada
+     * suku akhir terbuka dan kata serapan umum. Kamus di atas
+     * menang untuk kata yang menyimpang.
+     */
+    static char eSoundId(String w, int i) {
+        String pre = w.substring(0, i + 1);
+        if (pre.equals("me") || pre.equals("pe") || pre.equals("be")
+                || pre.equals("te") || pre.equals("se")
+                || pre.equals("ke") || pre.equals("nge")
+                || pre.equals("mene") || pre.equals("pene")) {
+            return 'ə';
+        }
+        // e di suku kata terakhir terbuka: sore, tape, sate -> taling.
+        boolean lastSyllable = w.substring(i + 1)
+                .matches("[^aiueo]*$");
+        if (lastSyllable) return 'e';
+        // e sebelum gugus konsonan di tengah: pepet umumnya.
+        if (i + 2 < w.length()
+                && "aiueo".indexOf(w.charAt(i + 1)) < 0
+                && "aiueo".indexOf(w.charAt(i + 2)) < 0) {
+            return 'ə';
+        }
+        return 'e';
     }
 
     /** G2P Inggris berbasis aturan sederhana + kamus kata umum. */
@@ -523,12 +762,89 @@ public final class PiperTtsEngine {
         return sb.toString();
     }
 
+    private static final Map<String, String> ABBR_ID = new HashMap<>();
+    static {
+        ABBR_ID.put("yg", "yang"); ABBR_ID.put("dgn", "dengan");
+        ABBR_ID.put("utk", "untuk"); ABBR_ID.put("tdk", "tidak");
+        ABBR_ID.put("krn", "karena"); ABBR_ID.put("dll", "dan lain lain");
+        ABBR_ID.put("dsb", "dan sebagainya");
+        ABBR_ID.put("dst", "dan seterusnya");
+        ABBR_ID.put("tsb", "tersebut"); ABBR_ID.put("sbb", "sebagai berikut");
+        ABBR_ID.put("rp", "rupiah"); ABBR_ID.put("km", "kilometer");
+        ABBR_ID.put("kg", "kilogram"); ABBR_ID.put("cm", "sentimeter");
+        ABBR_ID.put("mm", "milimeter"); ABBR_ID.put("ml", "mililiter");
+        ABBR_ID.put("dr", "dokter"); ABBR_ID.put("jl", "jalan");
+        ABBR_ID.put("no", "nomor"); ABBR_ID.put("tgl", "tanggal");
+        ABBR_ID.put("bln", "bulan"); ABBR_ID.put("thn", "tahun");
+        ABBR_ID.put("org", "orang"); ABBR_ID.put("bpk", "bapak");
+        ABBR_ID.put("sdh", "sudah"); ABBR_ID.put("blm", "belum");
+        ABBR_ID.put("hrs", "harus"); ABBR_ID.put("bisa", "bisa");
+        ABBR_ID.put("gak", "tidak"); ABBR_ID.put("nggak", "tidak");
+        ABBR_ID.put("aja", "saja"); ABBR_ID.put("banget", "sekali");
+        ABBR_ID.put("kalo", "kalau"); ABBR_ID.put("gimana", "bagaimana");
+        ABBR_ID.put("kenapa", "kenapa"); ABBR_ID.put("gpp", "tidak apa apa");
+        ABBR_ID.put("makasih", "terima kasih");
+        ABBR_ID.put("hp", "handphone"); ABBR_ID.put("wa", "whatsapp");
+        ABBR_ID.put("ai", "ai");
+    }
+
+    /**
+     * Teks siap dibaca: singkatan umum dikembangkan, angka dieja
+     * (termasuk ribuan bertitik, desimal berkoma, persen).
+     */
+    public static String expandForSpeech(String text, String lang) {
+        if (text == null) return "";
+        String t = text;
+        if ("id".equals(lang)) {
+            t = t.replaceAll("(?i)\\bRp\\s*(\\d)", "rupiah $1");
+            t = t.replaceAll("(\\d)\\s*%", "$1 persen");
+            // Ribuan bertitik: 1.500.000 -> 1500000 sebelum dieja.
+            t = t.replaceAll("(?<=\\d)\\.(?=\\d{3}\\b)", "");
+            // Desimal berkoma: 2,5 -> dua koma lima (ditangani angka).
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(\\d+),(\\d+)").matcher(t);
+            StringBuffer sb = new StringBuffer();
+            while (m.find()) {
+                m.appendReplacement(sb, numberWords(
+                        Integer.parseInt(m.group(1)), lang) + " koma "
+                        + digitsWords(m.group(2), lang));
+            }
+            m.appendTail(sb);
+            t = sb.toString();
+        }
+        t = expandNumbers(t, lang);
+        if (!"id".equals(lang)) return t;
+        StringBuilder out = new StringBuilder();
+        for (String raw : t.split("(?<=\\s)|(?=\\s)")) {
+            String core = raw.trim().toLowerCase(Locale.ROOT)
+                    .replaceAll("[.,;:!?]+$", "");
+            String exp = ABBR_ID.get(core);
+            if (exp != null && !raw.trim().isEmpty()) {
+                String tail = raw.trim().substring(
+                        Math.min(core.length(), raw.trim().length()));
+                out.append(exp).append(tail);
+            } else {
+                out.append(raw);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String digitsWords(String digits, String lang) {
+        StringBuilder sb = new StringBuilder();
+        for (char c : digits.toCharArray()) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(numberWords(c - '0', lang));
+        }
+        return sb.toString();
+    }
+
     /** Eja angka (0-9999) agar terbaca, bukan dilewati. */
     static String expandNumbers(String text, String lang) {
         StringBuilder out = new StringBuilder();
         for (String tok : text.split("(?<=\\s)|(?=\\s)")) {
             String t = tok.trim();
-            if (t.matches("\\d{1,4}")) {
+            if (t.matches("\\d{1,7}")) {
                 out.append(numberWords(Integer.parseInt(t), lang));
             } else {
                 out.append(tok);
@@ -552,8 +868,11 @@ public final class PiperTtsEngine {
                     + (n % 100 == 0 ? "" : " " + numberWords(n % 100, lang));
             if (n < 2000) return "seribu" + (n == 1000 ? ""
                     : " " + numberWords(n - 1000, lang));
-            return u[n / 1000] + " ribu"
+            if (n < 1000000) return u[n / 1000] + " ribu"
                     + (n % 1000 == 0 ? "" : " " + numberWords(n % 1000, lang));
+            return numberWords(n / 1000000, lang) + " juta"
+                    + (n % 1000000 == 0 ? ""
+                    : " " + numberWords(n % 1000000, lang));
         }
         String[] u = {"zero", "one", "two", "three", "four", "five", "six",
                 "seven", "eight", "nine", "ten", "eleven", "twelve",
