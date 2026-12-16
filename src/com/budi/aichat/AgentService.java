@@ -550,6 +550,9 @@ public class AgentService extends Service {
                     }
                 }
             }
+            // Tugas lama/antre pun dibersihkan: hasil media tidak
+            // boleh jadi konteks chat teks.
+            contextPairs = MediaResultLogic.sanitizeChatContext(contextPairs);
             String augmented = task.optBoolean("has_augmented", !isChat)
                     ? task.optString("prompt", "") : null;
             int nCtx = AppState.contextForLocalTask(model, augmented);
@@ -647,6 +650,9 @@ public class AgentService extends Service {
             genFinished[0] = true;
             if (watchdogFired[0] && tokenCount[0] == 0) rc = -7;
             String answer = sb.toString().trim();
+            if (isChat && MediaResultLogic.isMediaResultEcho(answer)) {
+                answer = "Halo! Ada yang bisa saya bantu?";
+            }
             long elapsed = Math.max(1, System.currentTimeMillis() - genStart);
             double perSec = tokenCount[0] > 0 ? tokenCount[0] * 1000.0 / elapsed : 0;
             double firstSec = firstTokenAt[0] > 0

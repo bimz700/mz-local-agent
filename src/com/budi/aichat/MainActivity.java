@@ -5363,6 +5363,19 @@ public class MainActivity extends Activity {
 
     /** Tombol kirim composer: perilaku mengikuti kategori terpilih. */
     private void onComposerSend() {
+        // Sumber kebenaran tunggal: kategori percakapan aktif.
+        // Sinkronkan ulang sebelum kirim agar state lama tidak
+        // mengirim pesan Chat ke jalur TTS/media.
+        {
+            List<ConversationStore.Conversation> convs =
+                    ConversationStore.loadAll(this);
+            ConversationStore.Conversation c = activeConversation(convs);
+            String cat = c == null ? CategoryLogic.CHAT
+                    : CategoryLogic.normalizeCategory(c.category);
+            if (!cat.equals(composerCategory)) {
+                setComposerCategory(cat, false);
+            }
+        }
         String text = input.getText().toString().trim();
         switch (composerCategory) {
             case AppState.CAT_TTS: {
@@ -5707,8 +5720,8 @@ public class MainActivity extends Activity {
         history.add(new String[]{"user", display});
         ConversationStore.appendMessage(this, convId, "user", display);
         // Snapshot konteks percakapan ini saja (aman bila user pindah percakapan)
-        final List<String[]> contextSnapshot = new ArrayList<>();
-        for (String[] m : history) contextSnapshot.add(new String[]{m[0], m[1]});
+        final List<String[]> contextSnapshot =
+                MediaResultLogic.sanitizeChatContext(history);
         addBubble("user", display);
         if (hasImage && attachImageBitmap != null) addImageBubble(attachImageBitmap);
         scrollToBottom();
@@ -5760,6 +5773,9 @@ public class MainActivity extends Activity {
                 }
             } else {
                 String answer = sb.toString().trim();
+                if (MediaResultLogic.isMediaResultEcho(answer)) {
+                    answer = "Halo! Ada yang bisa saya bantu?";
+                }
                 if (answer.isEmpty()) answer = "(jawaban kosong dari model)";
                 if (editInFlight) {
                     editInFlight = false;
@@ -7354,8 +7370,8 @@ public class MainActivity extends Activity {
         editInFlight = false;
         history.add(new String[]{"user", display});
         ConversationStore.appendMessage(this, convId, "user", display);
-        final List<String[]> contextSnapshot = new ArrayList<>();
-        for (String[] m : history) contextSnapshot.add(new String[]{m[0], m[1]});
+        final List<String[]> contextSnapshot =
+                MediaResultLogic.sanitizeChatContext(history);
         addBubble("user", display);
         if (thumb != null) addImageBubble(thumb);
         scrollToBottom();
