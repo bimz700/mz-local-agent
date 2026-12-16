@@ -27,6 +27,21 @@ public final class CategoryLogic {
             "qwen/qwen2.5-vl-72b-instruct",
     };
 
+    public static final String CHAT = "Chat";
+    public static final String[] COMPOSER_CATEGORIES = {
+            CHAT, "Text to Speech", "Text to Video", "Text to Image",
+            "Image to Image", "Image to Text", "Video to Text"};
+
+    /** Kategori tidak dikenal/kosong (state lama nyangkut) -> Chat. */
+    public static String normalizeCategory(String category) {
+        if (category != null) {
+            for (String c : COMPOSER_CATEGORIES) {
+                if (c.equals(category)) return c;
+            }
+        }
+        return CHAT;
+    }
+
     /** Kunci prefs pilihan model per kategori (Cloud/Local). */
     public static String categorySourceKey(String category) {
         return "cat_source_" + (category == null ? "Chat" : category);

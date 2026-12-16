@@ -275,7 +275,12 @@ public class MainActivity extends Activity {
         buildUi();
         initConversations();
         loadSettingsIntoUi();
-        setComposerCategory(prefs.getString("composer_category", "Chat"));
+        // Migrasi v1.8.9: kategori dulu global ("composer_category")
+        // sehingga bisa nyangkut (mis. TTS) di percakapan lain.
+        // Sekarang kategori tersimpan per percakapan; state global
+        // lama dibuang aman, percakapan/model tidak disentuh.
+        prefs.edit().remove("composer_category").apply();
+        applyActiveConversationCategory();
         refreshLocalStatus();
         initializing = false;
         renderActiveConversation();
@@ -3548,6 +3553,11 @@ public class MainActivity extends Activity {
             renderedUpdated = c.updated;
         }
         renderedConversationId = activeConversationId;
+        if (c != null) {
+            String cat = CategoryLogic.normalizeCategory(c.category);
+            if (!cat.equals(composerCategory)) setComposerCategory(cat, false);
+            else updateStatusForMode();
+        }
         // Placeholder tugas agent yang masih antri/berjalan untuk percakapan ini
         JSONArray tasks = AgentService.loadTasks(this);
         for (int i = 0; i < tasks.length(); i++) {
@@ -3585,6 +3595,7 @@ public class MainActivity extends Activity {
         List<ConversationStore.Conversation> convs = ConversationStore.loadAll(this);
         ConversationStore.Conversation active = activeConversation(convs);
         if (active != null && active.isEmpty()) {
+            setComposerCategory(CategoryLogic.CHAT);
             Toast.makeText(this, I18n.tr(this, "Ini sudah percakapan baru"), Toast.LENGTH_SHORT).show();
             closeDrawer();
             return;
@@ -3597,6 +3608,7 @@ public class MainActivity extends Activity {
         clearAttachment();
         input.setText("");
         setStatusText(I18n.tr(this, ""));
+        setComposerCategory(CategoryLogic.CHAT, false);
         renderActiveConversation();
         refreshConversationList();
     }
@@ -3608,6 +3620,7 @@ public class MainActivity extends Activity {
         activeConversationId = convId;
         ConversationStore.saveAll(this, convs, activeConversationId);
         clearAttachment();
+        applyActiveConversationCategory();
         renderActiveConversation();
         refreshConversationList();
         if (closeDrawerAfter) closeDrawer();
@@ -3750,7 +3763,10 @@ public class MainActivity extends Activity {
                                 ConversationStore.sortedByUpdated(convs).get(0).id;
                     }
                     ConversationStore.saveAll(this, convs, activeConversationId);
-                    if (wasActive) renderActiveConversation();
+                    if (wasActive) {
+                        applyActiveConversationCategory();
+                        renderActiveConversation();
+                    }
                     refreshConversationList();
                 })
                 .setNegativeButton("Batal", null)
@@ -5266,9 +5282,33 @@ public class MainActivity extends Activity {
         if (reason != null) offerSuitableModel(category, reason);
     }
 
+    /** Terapkan kategori percakapan aktif ke composer + chip model. */
+    private void applyActiveConversationCategory() {
+        List<ConversationStore.Conversation> convs =
+                ConversationStore.loadAll(this);
+        ConversationStore.Conversation c = activeConversation(convs);
+        setComposerCategory(c == null ? CategoryLogic.CHAT
+                : CategoryLogic.normalizeCategory(c.category), false);
+    }
+
     private void setComposerCategory(String category) {
+        setComposerCategory(category, true);
+    }
+
+    private void setComposerCategory(String category,
+                                     boolean persistToConversation) {
+        category = CategoryLogic.normalizeCategory(category);
         composerCategory = category;
-        prefs.edit().putString("composer_category", category).apply();
+        if (persistToConversation && activeConversationId != null) {
+            List<ConversationStore.Conversation> convs =
+                    ConversationStore.loadAll(this);
+            ConversationStore.Conversation c =
+                    ConversationStore.find(convs, activeConversationId);
+            if (c != null && !category.equals(c.category)) {
+                c.category = category;
+                ConversationStore.saveAll(this, convs, activeConversationId);
+            }
+        }
         if (categoryChipIcon != null) {
             categoryChipIcon.setType(categoryIcon(category));
         }

@@ -56,6 +56,8 @@ public final class ConversationStore {
         public String title;
         public long created;
         public long updated;
+        /** Kategori composer percakapan ini; percakapan lama = Chat. */
+        public String category = CategoryLogic.CHAT;
         public final List<Msg> messages = new ArrayList<>();
 
         public boolean isEmpty() {
@@ -120,6 +122,7 @@ public final class ConversationStore {
             o.put("title", c.title);
             o.put("created", c.created);
             o.put("updated", c.updated);
+            o.put("category", CategoryLogic.normalizeCategory(c.category));
             JSONArray msgs = new JSONArray();
             for (Msg m : c.messages) {
                 msgs.put(new JSONObject()
@@ -147,6 +150,11 @@ public final class ConversationStore {
             c.title = o.optString("title", "Percakapan");
             c.created = o.optLong("created", 0);
             c.updated = o.optLong("updated", c.created);
+            // Migrasi aman: JSON lama tanpa kategori (kategori global
+            // lama bisa nyangkut, mis. TTS) selalu mulai dari Chat;
+            // pesan/model tidak disentuh.
+            c.category = CategoryLogic.normalizeCategory(
+                    o.optString("category", CategoryLogic.CHAT));
             JSONArray msgs = o.optJSONArray("messages");
             if (msgs != null) {
                 for (int j = 0; j < msgs.length(); j++) {
