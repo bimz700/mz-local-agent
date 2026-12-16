@@ -23,6 +23,7 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
         AppState.ensureChannels(ctx);
+        try { ReminderStore.scheduleAll(ctx); } catch (Exception ignored) {}
         SharedPreferences prefs = AppState.prefs(ctx);
 
         String dlState = prefs.getString("dl_state", "idle");
@@ -47,7 +48,7 @@ public class BootReceiver extends BroadcastReceiver {
                             .setSmallIcon(android.R.drawable.stat_sys_download)
                             .setContentTitle(I18n.tr(ctx, "Job video belum dilanjutkan"))
                             .setContentText("Ketuk untuk membuka aplikasi dan melanjutkan "
-                                    + "polling hasil video fal.ai.")
+                                    + "polling hasil video cloud.")
                             .setContentIntent(AppState.openAppIntent(ctx, 43))
                             .setAutoCancel(true)
                             .build();

@@ -47,6 +47,7 @@ public final class BackupManager {
         public int media;
         public long totalBytes;
         public boolean hasSettings;
+        public boolean hasMemory;
         public final List<String> modelNames = new ArrayList<>();
     }
 
@@ -67,11 +68,22 @@ public final class BackupManager {
                                        List<File> mediaFiles, int conversationCount,
                                        Progress progress, AtomicBoolean cancelled)
             throws Exception {
+        return exportBackup(out, conversationsJson, settingsJson, null,
+                modelFiles, mediaFiles, conversationCount, progress, cancelled);
+    }
+
+    public static Summary exportBackup(OutputStream out, byte[] conversationsJson,
+                                       byte[] settingsJson, byte[] memoryJson,
+                                       List<File> modelFiles,
+                                       List<File> mediaFiles, int conversationCount,
+                                       Progress progress, AtomicBoolean cancelled)
+            throws Exception {
         Summary s = new Summary();
         s.conversations = conversationCount;
         long total = 0;
         if (conversationsJson != null) total += conversationsJson.length;
         if (settingsJson != null) total += settingsJson.length;
+        if (memoryJson != null) total += memoryJson.length;
         for (File f : modelFiles) total += f.length();
         for (File f : mediaFiles) total += f.length();
         s.totalBytes = total;
@@ -100,6 +112,12 @@ public final class BackupManager {
                 s.hasSettings = true;
                 done[0] += settingsJson.length;
                 report(progress, done[0], total, "Pengaturan");
+            }
+            if (memoryJson != null) {
+                writeBytesEntry(zip, "memory.json", memoryJson);
+                s.hasMemory = true;
+                done[0] += memoryJson.length;
+                report(progress, done[0], total, "Ingatan agent");
             }
             for (File f : modelFiles) {
                 checkCancelled(cancelled);
@@ -219,6 +237,8 @@ public final class BackupManager {
                     s.media++;
                 } else if ("settings.json".equals(name)) {
                     s.hasSettings = true;
+                } else if ("memory.json".equals(name)) {
+                    s.hasMemory = true;
                 }
             }
         }
@@ -262,6 +282,7 @@ public final class BackupManager {
             throws IOException {
         boolean allowed = "conversations.json".equals(name)
                 || "settings.json".equals(name)
+                || "memory.json".equals(name)
                 || name.startsWith("models/")
                 || name.startsWith("media/");
         if (!allowed) {

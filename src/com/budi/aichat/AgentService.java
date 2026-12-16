@@ -569,11 +569,12 @@ public class AgentService extends Service {
             if (!usedNativeTemplate) formatted = chatMlFallback(roles, contents);
 
             float temp = (float) task.optDouble("temperature", 0.7);
-            int maxTokens = task.optInt("max_tokens", 0);
-            if (maxTokens <= 0) {
-                maxTokens = ContextTrimmer.maxTokensForSetting(
-                        prefs().getInt("local_answer_length", 1));
-            }
+            // max_tokens <= 0 berarti tanpa limit (default v1.9.0 dan
+            // tugas lama/antre). Native berhenti saat model selesai
+            // sendiri (EOG) atau user menekan Stop; konteks digeser
+            // aman saat KV cache penuh, jawaban tidak dipotong.
+            int maxTokens = task.optInt("max_tokens",
+                    ContextTrimmer.UNLIMITED_TOKENS);
             final int[] tokenCount = {0};
             final boolean[] thermalStop = {false};
             final boolean[] watchdogFired = {false};
@@ -686,6 +687,10 @@ public class AgentService extends Service {
                         ? LocalGenLogic.watchdogMessage(timeoutMs)
                         : rc == -4
                         ? "Konteks kepenuhan. Mulai chat baru lalu kirim lagi."
+                        : rc == -8
+                        ? "Model local ini tidak mendukung geser konteks, "
+                                + "jadi jawaban sangat panjang berhenti di "
+                                + "batas konteks model. Coba model local lain."
                         : "Generate local gagal (kode " + rc
                                 + "). Coba lagi, atau lepas lalu muat ulang model "
                                 + "di panel Model Local.";

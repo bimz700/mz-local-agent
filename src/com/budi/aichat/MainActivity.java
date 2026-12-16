@@ -46,6 +46,7 @@ import android.view.MotionEvent;
 import android.view.inputmethod.InputMethodManager;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -192,7 +193,7 @@ public class MainActivity extends Activity {
     private CheckBox batteryOverrideCheck;
     private TextView agentStatus;
     private TextView taskListText;
-    private int localAnswerPos = 1; // 0 Singkat, 1 Normal, 2 Panjang
+    private int localAnswerPos = 3; // 0 Singkat, 1 Normal, 2 Panjang, 3 Tanpa limit
     private Button[] localAnswerBtns;
 
     // lampiran chat (file teks / gambar)
@@ -272,6 +273,7 @@ public class MainActivity extends Activity {
         // tandai terputus agar jelas saat kembali, bukan diam.
         AgentService.recoverStaleTasks(this);
         AppState.ensureChannels(this);
+        try { ReminderStore.scheduleAll(this); } catch (Exception ignored) {}
         buildUi();
         initConversations();
         loadSettingsIntoUi();
@@ -305,6 +307,7 @@ public class MainActivity extends Activity {
             try { MediaService.start(this); } catch (Exception ignored) {}
         }
         handleResumeIntent(getIntent());
+        handleReminderIntent(getIntent());
         if (!migrated.isEmpty()) {
             StringBuilder sb = new StringBuilder();
             for (String msg : migrated) {
@@ -321,10 +324,28 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleResumeIntent(intent);
+        if (handleReminderIntent(intent)) return;
         String openConv = intent == null ? null
                 : intent.getStringExtra("open_conversation_id");
         if (openConv != null) openConversation(openConv, false);
         else refreshChatIfChanged(true);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+                                           String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions,
+                grantResults);
+        if (requestCode != 1901) return;
+        boolean granted = grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (granted && voiceConversationActive) {
+            startVoiceListening();
+        } else if (voiceStatus != null) {
+            voiceStatus.setText("Izin mikrofon belum diberikan. "
+                    + "Mode suara butuh izin itu untuk mendengarkan.");
+        }
     }
 
     private void handleResumeIntent(Intent intent) {
@@ -1012,6 +1033,14 @@ public class MainActivity extends Activity {
         rootFrame.addView(creditPanel);
         backupPanel = overlayPanel(buildBackupPanel());
         rootFrame.addView(backupPanel);
+        voicePanel = overlayPanel(buildVoicePanel());
+        rootFrame.addView(voicePanel);
+        memoryPanel = overlayPanel(buildMemoryPanel());
+        rootFrame.addView(memoryPanel);
+        reminderPanel = overlayPanel(buildReminderPanel());
+        rootFrame.addView(reminderPanel);
+        agentFilePanel = overlayPanel(buildAgentFilePanel());
+        rootFrame.addView(agentFilePanel);
 
         drawerOverlay = buildDrawer();
         rootFrame.addView(drawerOverlay);
@@ -1075,6 +1104,7 @@ public class MainActivity extends Activity {
         hidePanelsInstant();
         panel.setTranslationY(dp(24));
         fadeIn(panel);
+        panel.requestApplyInsets();
         panel.animate().translationY(0).setDuration(200).start();
     }
 
@@ -1084,6 +1114,10 @@ public class MainActivity extends Activity {
         resetOverlay(agentPanel);
         resetOverlay(creditPanel);
         resetOverlay(backupPanel);
+        resetOverlay(voicePanel);
+        resetOverlay(memoryPanel);
+        resetOverlay(reminderPanel);
+        resetOverlay(agentFilePanel);
     }
 
     /** Overlay benar-benar hilang: animasi dibatalkan, alpha dipulihkan. */
@@ -1118,6 +1152,10 @@ public class MainActivity extends Activity {
         if (agentPanel != null) fadeOut(agentPanel);
         if (creditPanel != null) fadeOut(creditPanel);
         if (backupPanel != null) fadeOut(backupPanel);
+        if (voicePanel != null) fadeOut(voicePanel);
+        if (memoryPanel != null) fadeOut(memoryPanel);
+        if (reminderPanel != null) fadeOut(reminderPanel);
+        if (agentFilePanel != null) fadeOut(agentFilePanel);
     }
 
     private boolean anyPanelVisible() {
@@ -1125,12 +1163,44 @@ public class MainActivity extends Activity {
                 || (localPanel != null && localPanel.getVisibility() == View.VISIBLE)
                 || (agentPanel != null && agentPanel.getVisibility() == View.VISIBLE)
                 || (creditPanel != null && creditPanel.getVisibility() == View.VISIBLE)
-                || (backupPanel != null && backupPanel.getVisibility() == View.VISIBLE);
+                || (backupPanel != null && backupPanel.getVisibility() == View.VISIBLE)
+                || (voicePanel != null && voicePanel.getVisibility() == View.VISIBLE)
+                || (memoryPanel != null && memoryPanel.getVisibility() == View.VISIBLE)
+                || (reminderPanel != null && reminderPanel.getVisibility() == View.VISIBLE)
+                || (agentFilePanel != null && agentFilePanel.getVisibility() == View.VISIBLE);
     }
 
     private void togglePanel(View panel) {
         if (panel.getVisibility() == View.VISIBLE) hidePanels();
         else showPanel(panel);
+    }
+
+    /**
+     * Padding bawah konten scroll mengikuti inset keyboard (v1.9.0):
+     * drawer/panel tetap bisa di-scroll sampai item terakhir saat
+     * keyboard terbuka. Listener hanya mengubah padding konten
+     * scroll ini; jalur fokus/IME composer tidak disentuh sama
+     * sekali (perbaikan keyboard v1.7 tetap utuh), inset tidak
+     * dikonsumsi.
+     */
+    private void applyKeyboardScrollPadding(View host, View content,
+                                            int baseBottomPadding) {
+        host.setOnApplyWindowInsetsListener((v, insets) -> {
+            int ime = 0;
+            int nav = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                nav = insets.getInsets(
+                        WindowInsets.Type.navigationBars()).bottom;
+            } else {
+                nav = insets.getSystemWindowInsetBottom();
+            }
+            content.setPadding(content.getPaddingLeft(),
+                    content.getPaddingTop(), content.getPaddingRight(),
+                    KeyboardLayoutLogic.scrollContentBottomPadding(
+                            baseBottomPadding, ime, nav));
+            return insets;
+        });
     }
 
     // ---- Drawer menu ----
@@ -1142,14 +1212,22 @@ public class MainActivity extends Activity {
         overlay.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout sheet = new LinearLayout(this);
-        sheet.setOrientation(LinearLayout.VERTICAL);
+        // Seluruh isi drawer SATU area scroll (v1.9.0): dulu sheet
+        // LinearLayout tetap, menu fixed menghabiskan tinggi saat
+        // keyboard terbuka sehingga daftar percakapan kecepit dan
+        // versi di bawah ketutup keyboard tidak bisa di-scroll.
+        ScrollView sheet = new ScrollView(this);
+        sheet.setFillViewport(true);
+        sheet.setClipToPadding(false);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable sheetBg = new GradientDrawable();
         sheetBg.setColor(Color.parseColor("#111113"));
         sheetBg.setCornerRadii(new float[]{0, 0, dp(16), dp(16), dp(16), dp(16), 0, 0});
         sheet.setBackground(sheetBg);
-        sheet.setPadding(dp(18), dp(20), dp(14), dp(16));
+        content.setPadding(dp(18), dp(20), dp(14), dp(16));
         sheet.setClickable(true);
+        content.addView(content);
         int sheetW = Math.min(dp(320),
                 (int) (getResources().getDisplayMetrics().widthPixels * 0.82));
         overlay.addView(sheet, new FrameLayout.LayoutParams(sheetW,
@@ -1165,11 +1243,11 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(dp(56), dp(56));
                 llp.setMargins(0, 0, 0, dp(10));
                 logo.setLayoutParams(llp);
-                sheet.addView(logo);
+                content.addView(logo);
             }
         }
-        sheet.addView(label(mz ? "Mz Local Agent" : "AI Chat", 22, C_TEXT, true));
-        sheet.addView(caption(mz ? "Cloud, local, agent, media — semua mode"
+        content.addView(label(mz ? "Mz Local Agent" : "AI Chat", 22, C_TEXT, true));
+        content.addView(caption(mz ? "Cloud, local, agent, media — semua mode"
                 : "Semua mode · cloud, local, agent, media"));
         drawerStatus = label("", 12, C_MUTED, false);
         drawerStatus.setBackground(roundedStroke(C_SURFACE, 12, C_BORDER));
@@ -1178,34 +1256,46 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dslp.setMargins(0, dp(6), 0, dp(12));
         drawerStatus.setLayoutParams(dslp);
-        sheet.addView(drawerStatus);
+        content.addView(drawerStatus);
 
-        sheet.addView(menuRow(LineIconView.EDIT, "Chat baru", () -> { closeDrawer(); startNewChat(); }));
-        sheet.addView(menuRow(LineIconView.SLIDERS, "Provider", () -> {
+        content.addView(menuRow(LineIconView.EDIT, "Chat baru", () -> { closeDrawer(); startNewChat(); }));
+        content.addView(menuRow(LineIconView.SLIDERS, "Provider", () -> {
             closeDrawer(); refreshProviderList(); showPanel(settingsPanel);
         }));
-        sheet.addView(menuRow(LineIconView.CHIP, "Model Local", () -> {
+        content.addView(menuRow(LineIconView.CHIP, "Model Local", () -> {
             closeDrawer(); showPanel(localPanel); refreshSectionDefaults();
             refreshLocalStatus(); refreshDownloadUi(); ensureTts();
         }));
-        sheet.addView(menuRow(LineIconView.AGENT, "Agent Siaga", () -> {
+        content.addView(menuRow(LineIconView.AGENT, "Agent Siaga", () -> {
             closeDrawer(); showPanel(agentPanel); refreshAgentUi();
         }));
-        sheet.addView(menuRow(LineIconView.IMAGE, "Galeri", () -> {
+        content.addView(menuRow(LineIconView.WAVE, "Mode Suara", () -> {
+            closeDrawer(); showPanel(voicePanel); ensureTts();
+        }));
+        content.addView(menuRow(LineIconView.INFO, "Ingatan Agent", () -> {
+            closeDrawer(); refreshMemoryList(); showPanel(memoryPanel);
+        }));
+        content.addView(menuRow(LineIconView.AGENT, "Pengingat Agent", () -> {
+            closeDrawer(); refreshReminderList(); showPanel(reminderPanel);
+        }));
+        content.addView(menuRow(LineIconView.FILE, "Agent File", () -> {
+            closeDrawer(); showPanel(agentFilePanel);
+        }));
+        content.addView(menuRow(LineIconView.IMAGE, "Galeri", () -> {
             closeDrawer(); showGalleryDialog();
         }));
-        sheet.addView(menuRow(LineIconView.FILE, "Backup", () -> {
+        content.addView(menuRow(LineIconView.FILE, "Backup", () -> {
             closeDrawer(); showPanel(backupPanel); refreshBackupSummary();
         }));
 
-        sheet.addView(menuRow(LineIconView.INFO, "Credit", () -> {
+        content.addView(menuRow(LineIconView.INFO, "Credit", () -> {
             closeDrawer(); showPanel(creditPanel);
         }));
 
-        sheet.addView(hairline());
+        content.addView(hairline());
         TextView convTitle = label("Percakapan", 13, C_MUTED, true);
         convTitle.setPadding(dp(6), dp(4), 0, dp(6));
-        sheet.addView(convTitle);
+        content.addView(convTitle);
         drawerSearch = field("Cari percakapan", false, false);
         drawerSearch.setSingleLine(true);
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
@@ -1219,15 +1309,12 @@ public class MainActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable e) {}
         });
-        sheet.addView(drawerSearch);
-        ScrollView convScroll = new ScrollView(this);
-        convScroll.setFillViewport(true);
+        content.addView(drawerSearch);
         drawerConvBox = new LinearLayout(this);
         drawerConvBox.setOrientation(LinearLayout.VERTICAL);
-        convScroll.addView(drawerConvBox);
-        sheet.addView(convScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        sheet.addView(caption((mz ? "Mz Local Agent v" : "AI Chat Semua Mode v") + appVersion()));
+        content.addView(drawerConvBox);
+        content.addView(caption((mz ? "Mz Local Agent v" : "AI Chat Semua Mode v") + appVersion()));
+        applyKeyboardScrollPadding(overlay, content, dp(16));
         return overlay;
     }
 
@@ -1254,6 +1341,7 @@ public class MainActivity extends Activity {
     }
 
     private void openDrawer() {
+        drawerOverlay.requestApplyInsets();
         refreshDrawerStatus();
         refreshConversationList();
         drawerOverlay.setTranslationX(-dp(40));
@@ -1637,9 +1725,11 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
         sv.setClipToPadding(false);
-        // Padding bawah lega agar field terakhir bisa digeser ke atas keyboard.
+        // Padding bawah lega + mengikuti inset keyboard agar field
+        // terakhir bisa di-scroll sampai di atas keyboard.
         content.setPadding(dp(16), dp(4), dp(16), dp(56));
         sv.addView(content);
+        applyKeyboardScrollPadding(sv, content, dp(56));
         return sv;
     }
 
@@ -1704,14 +1794,515 @@ public class MainActivity extends Activity {
 
     /** Panel Credit (v0.10): pembuat, dukung kreator, media sosial, teknologi, sumber model. */
 
+    // ================= fitur v1.9.0 =================
+    private View voicePanel, memoryPanel, reminderPanel, agentFilePanel;
+    private TextView voiceStatus, voiceTranscript;
+    private CheckBox voiceSpeakCheck, voiceLoopCheck;
+    private android.speech.SpeechRecognizer speechRecognizer;
+    private boolean voiceListening = false;
+    private boolean voiceConversationActive = false;
+    private String voiceLastAnswerUtteranceId;
+    private LinearLayout memoryListBox;
+    private EditText memoryInput;
+    private CheckBox memoryEnabledCheck;
+    private LinearLayout reminderListBox;
+    private EditText reminderInput, reminderPromptInput;
+    private TextView reminderWhenLabel;
+    private long reminderTriggerAt = 0;
+    private int reminderRepeat = 0; // 0 sekali, 1 harian, 2 mingguan
+    private Button[] reminderRepeatBtns;
+    private EditText agentFileNameField, agentFileInstructionField;
+
+    private View buildVoicePanel() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.addView(heading("Mode Suara"));
+        c.addView(caption("Ngobrol langsung: bicara, suara jadi teks, "
+                + "agent menjawab teks dan suara Bahasa Indonesia. "
+                + "Jawaban mengikuti mode aktif (cloud/local). "
+                + "Transkrip memakai pengenal suara perangkat; "
+                + "sebagian HP memprosesnya lewat layanan sistem."));
+        LinearLayout card = card();
+        c.addView(card);
+        voiceStatus = label("Tekan Bicara lalu ucapkan pesanmu.", 14, C_TEXT, false);
+        card.addView(voiceStatus);
+        voiceTranscript = label("", 16, C_TEXT, true);
+        voiceTranscript.setPadding(0, dp(10), 0, dp(10));
+        card.addView(voiceTranscript);
+        voiceSpeakCheck = checkBox("Jawaban dibacakan suara");
+        voiceSpeakCheck.setChecked(prefs.getBoolean("voice_speak", true));
+        voiceSpeakCheck.setOnCheckedChangeListener((b, checked) ->
+                prefs.edit().putBoolean("voice_speak", checked).apply());
+        card.addView(voiceSpeakCheck);
+        voiceLoopCheck = checkBox("Lanjut ngobrol otomatis setelah jawaban");
+        voiceLoopCheck.setChecked(prefs.getBoolean("voice_loop", true));
+        voiceLoopCheck.setOnCheckedChangeListener((b, checked) ->
+                prefs.edit().putBoolean("voice_loop", checked).apply());
+        card.addView(voiceLoopCheck);
+        Button talk = button("Bicara", C_ACCENT, Color.WHITE);
+        talk.setOnClickListener(v -> startVoiceListening());
+        card.addView(fullWidth(talk));
+        Button stop = button("Berhenti", C_SURFACE2, C_TEXT);
+        stop.setOnClickListener(v -> stopVoiceConversation());
+        card.addView(fullWidth(stop));
+        return panelScroll(c);
+    }
+
+    private void startVoiceListening() {
+        voiceConversationActive = true;
+        ensureTts();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{
+                    Manifest.permission.RECORD_AUDIO}, 1901);
+            if (voiceStatus != null) voiceStatus.setText(
+                    "Izinkan mikrofon dulu agar mode suara bisa mendengarkan.");
+            return;
+        }
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
+            if (voiceStatus != null) voiceStatus.setText(
+                    "Pengenal suara tidak tersedia di HP ini. "
+                            + "Cek aplikasi/layanan pengenal suara sistem.");
+            return;
+        }
+        stopTts();
+        if (speechRecognizer == null) {
+            speechRecognizer = android.speech.SpeechRecognizer
+                    .createSpeechRecognizer(this);
+            speechRecognizer.setRecognitionListener(
+                    new android.speech.RecognitionListener() {
+                        @Override public void onReadyForSpeech(android.os.Bundle p) {
+                            voiceListening = true;
+                            if (voiceStatus != null) voiceStatus.setText(
+                                    "Mendengarkan… bicara sekarang.");
+                        }
+                        @Override public void onBeginningOfSpeech() {}
+                        @Override public void onRmsChanged(float rms) {}
+                        @Override public void onBufferReceived(byte[] b) {}
+                        @Override public void onEndOfSpeech() {
+                            voiceListening = false;
+                            if (voiceStatus != null) voiceStatus.setText(
+                                    "Memproses suara…");
+                        }
+                        @Override public void onError(int error) {
+                            voiceListening = false;
+                            if (voiceStatus != null) voiceStatus.setText(
+                                    "Suara tidak tertangkap (kode " + error
+                                            + "). Tekan Bicara untuk coba lagi.");
+                        }
+                        @Override public void onResults(android.os.Bundle results) {
+                            voiceListening = false;
+                            java.util.ArrayList<String> texts = results
+                                    .getStringArrayList(android.speech
+                                            .SpeechRecognizer.RESULTS_RECOGNITION);
+                            String text = texts == null || texts.isEmpty()
+                                    ? "" : texts.get(0).trim();
+                            onVoiceTranscript(text);
+                        }
+                        @Override public void onPartialResults(android.os.Bundle p) {
+                            java.util.ArrayList<String> texts = p
+                                    .getStringArrayList(android.speech
+                                            .SpeechRecognizer.RESULTS_RECOGNITION);
+                            if (texts != null && !texts.isEmpty()
+                                    && voiceTranscript != null) {
+                                voiceTranscript.setText(texts.get(0));
+                            }
+                        }
+                        @Override public void onEvent(int type, android.os.Bundle p) {}
+                    });
+        }
+        Intent intent = new Intent(android.speech.RecognizerIntent
+                .ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "id-ID");
+        intent.putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        try {
+            speechRecognizer.startListening(intent);
+        } catch (Exception e) {
+            if (voiceStatus != null) voiceStatus.setText(
+                    "Gagal mulai mendengarkan: " + e.getMessage());
+        }
+    }
+
+    private void onVoiceTranscript(String text) {
+        if (voiceTranscript != null) voiceTranscript.setText(text);
+        if (text.isEmpty()) {
+            if (voiceStatus != null) voiceStatus.setText(
+                    "Tidak ada kata tertangkap. Tekan Bicara lagi.");
+            return;
+        }
+        if (voiceStatus != null) voiceStatus.setText("Agent menjawab…");
+        setComposerCategory(CategoryLogic.CHAT, false);
+        input.setText(text);
+        hidePanels();
+        sendMessage();
+    }
+
+    private void stopVoiceConversation() {
+        voiceConversationActive = false;
+        voiceListening = false;
+        if (speechRecognizer != null) {
+            try { speechRecognizer.stopListening(); } catch (Exception ignored) {}
+            try { speechRecognizer.cancel(); } catch (Exception ignored) {}
+        }
+        stopTts();
+        if (generating) stopGenerating();
+        if (voiceStatus != null) voiceStatus.setText("Mode suara berhenti.");
+    }
+
+    /** Bacakan jawaban akhir mode suara; lanjut dengar bila loop aktif. */
+    private void speakVoiceAnswer(String answer) {
+        if (!voiceConversationActive || answer == null
+                || answer.trim().isEmpty()) return;
+        if (voiceSpeakCheck != null && !voiceSpeakCheck.isChecked()) {
+            maybeContinueVoiceLoop();
+            return;
+        }
+        String text = CategoryLogic.cleanForSpeech(answer);
+        if (text.isEmpty()) return;
+        ensureTts();
+        if (!ttsReady || tts == null) {
+            pollHandler.postDelayed(() -> speakVoiceAnswer(answer), 700);
+            return;
+        }
+        try {
+            tts.setLanguage(new Locale("id", "ID"));
+            tts.setSpeechRate(CategoryLogic.percentToRate(
+                    prefs.getInt("tts_rate", 100)));
+            tts.setPitch(CategoryLogic.percentToRate(
+                    prefs.getInt("tts_pitch", 100)));
+        } catch (Exception ignored) {}
+        List<String> chunks = CategoryLogic.speechChunks(text, 3200);
+        String baseId = "mz-voice-" + (++ttsSeq);
+        voiceLastAnswerUtteranceId = baseId + "-" + (chunks.size() - 1);
+        for (int i = 0; i < chunks.size(); i++) {
+            tts.speak(chunks.get(i),
+                    i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
+                    null, baseId + "-" + i);
+        }
+    }
+
+    private void maybeContinueVoiceLoop() {
+        if (voiceConversationActive && voiceLoopCheck != null
+                && voiceLoopCheck.isChecked() && !generating) {
+            pollHandler.postDelayed(() -> {
+                if (voiceConversationActive && !generating) {
+                    showPanel(voicePanel);
+                    startVoiceListening();
+                }
+            }, 450);
+        }
+    }
+
+    private View buildMemoryPanel() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.addView(heading("Ingatan Agent"));
+        c.addView(caption("Ingatan jangka panjang antar percakapan, "
+                + "tersimpan lokal di HP dan ikut backup tanpa API key. "
+                + "Kamu bisa melihat, mengedit, dan menghapusnya kapan saja. "
+                + "Di chat juga bisa tulis: ingat: nama saya …"));
+        memoryEnabledCheck = checkBox("Pakai ingatan di jawaban agent");
+        memoryEnabledCheck.setChecked(MemoryStore.isEnabled(this));
+        memoryEnabledCheck.setOnCheckedChangeListener((b, checked) ->
+                MemoryStore.setEnabled(this, checked));
+        c.addView(memoryEnabledCheck);
+        LinearLayout add = card();
+        c.addView(add);
+        memoryInput = field("Tulis ingatan baru…", false, true);
+        add.addView(memoryInput);
+        Button addBtn = button("Simpan ingatan", C_ACCENT, Color.WHITE);
+        addBtn.setOnClickListener(v -> {
+            String text = memoryInput.getText().toString().trim();
+            if (text.isEmpty()) return;
+            MemoryStore.add(this, text);
+            memoryInput.setText("");
+            refreshMemoryList();
+        });
+        add.addView(fullWidth(addBtn));
+        c.addView(sectionTitle("Ingatan tersimpan"));
+        memoryListBox = new LinearLayout(this);
+        memoryListBox.setOrientation(LinearLayout.VERTICAL);
+        c.addView(memoryListBox);
+        refreshMemoryList();
+        return panelScroll(c);
+    }
+
+    private void refreshMemoryList() {
+        if (memoryListBox == null) return;
+        memoryListBox.removeAllViews();
+        List<MemoryStore.Entry> entries = MemoryStore.load(this);
+        if (entries.isEmpty()) {
+            memoryListBox.addView(caption("Belum ada ingatan."));
+            return;
+        }
+        for (MemoryStore.Entry e : entries) {
+            LinearLayout card = card();
+            card.addView(label(e.text, 14, C_TEXT, false));
+            LinearLayout row = row();
+            Button edit = button("Edit", C_SURFACE2, C_TEXT);
+            edit.setOnClickListener(v -> {
+                EditText field = field("Ingatan", false, true);
+                field.setText(e.text);
+                field.setSelection(field.getText().length());
+                dialog().setTitle("Edit ingatan").setView(field)
+                        .setPositiveButton("Simpan", (d, w) -> {
+                            MemoryStore.update(this, e.id,
+                                    field.getText().toString().trim());
+                            refreshMemoryList();
+                        })
+                        .setNegativeButton("Batal", null).show();
+            });
+            row.addView(edit);
+            Button del = button("Hapus", C_DANGER_BG, C_DANGER);
+            del.setOnClickListener(v -> {
+                MemoryStore.delete(this, e.id);
+                refreshMemoryList();
+            });
+            row.addView(del);
+            card.addView(row);
+            memoryListBox.addView(card);
+        }
+    }
+
+    private String systemWithMemory() {
+        String system = systemField == null ? ""
+                : systemField.getText().toString().trim();
+        String memory = MemoryStore.promptBlock(this);
+        if (memory == null || memory.trim().isEmpty()) return system;
+        return system.isEmpty() ? memory : system + "\n\n" + memory;
+    }
+
+    private View buildReminderPanel() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.addView(heading("Pengingat Agent"));
+        c.addView(caption("Agent mengingatkan di jam tertentu lewat "
+                + "notifikasi. Isi perintah agent bila ingin perintah itu "
+                + "langsung dijalankan saat notifikasi diketuk; agent "
+                + "tidak menjalankan perintah diam-diam di background."));
+        Intent exactIntent = ReminderStore.exactAlarmSettingsIntent(this);
+        if (exactIntent != null) {
+            Button exact = button("Izinkan alarm tepat waktu",
+                    C_SURFACE2, C_TEXT);
+            exact.setOnClickListener(v -> {
+                try { startActivity(exactIntent); }
+                catch (Exception e) {
+                    Toast.makeText(this,
+                            "Pengaturan alarm tidak bisa dibuka di HP ini.",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+            c.addView(fullWidth(exact));
+            c.addView(caption("Tanpa izin ini pengingat tetap dipasang, "
+                    + "tetapi Android bisa menggeser waktunya."));
+        }
+        LinearLayout card = card();
+        c.addView(card);
+        reminderInput = field("Judul pengingat…", false, false);
+        card.addView(reminderInput);
+        reminderPromptInput = field("Perintah untuk agent (opsional)…",
+                false, true);
+        card.addView(reminderPromptInput);
+        reminderWhenLabel = label("Waktu belum dipilih", 14, C_TEXT, false);
+        card.addView(reminderWhenLabel);
+        Button pick = button("Pilih tanggal & jam", C_SURFACE2, C_TEXT);
+        pick.setOnClickListener(v -> pickReminderDateTime());
+        card.addView(fullWidth(pick));
+        reminderRepeatBtns = new Button[3];
+        card.addView(segmented(new String[]{"Sekali", "Harian", "Mingguan"},
+                reminderRepeat, pos -> reminderRepeat = pos,
+                reminderRepeatBtns));
+        Button save = button("Simpan pengingat", C_ACCENT, Color.WHITE);
+        save.setOnClickListener(v -> {
+            String title = reminderInput.getText().toString().trim();
+            if (title.isEmpty() || reminderTriggerAt <= System.currentTimeMillis()) {
+                Toast.makeText(this, "Isi judul dan pilih waktu di masa depan.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            requestNotificationPermission();
+            ReminderStore.add(this, title,
+                    reminderPromptInput.getText().toString().trim(),
+                    reminderTriggerAt, reminderRepeat);
+            reminderInput.setText("");
+            reminderPromptInput.setText("");
+            refreshReminderList();
+            Toast.makeText(this, "Pengingat tersimpan.", Toast.LENGTH_SHORT).show();
+        });
+        card.addView(fullWidth(save));
+        c.addView(sectionTitle("Pengingat aktif"));
+        reminderListBox = new LinearLayout(this);
+        reminderListBox.setOrientation(LinearLayout.VERTICAL);
+        c.addView(reminderListBox);
+        refreshReminderList();
+        return panelScroll(c);
+    }
+
+    private void pickReminderDateTime() {
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        if (reminderTriggerAt > 0) cal.setTimeInMillis(reminderTriggerAt);
+        new android.app.DatePickerDialog(this, (view, year, month, day) -> {
+            new android.app.TimePickerDialog(this, (v2, hour, minute) -> {
+                java.util.Calendar when = java.util.Calendar.getInstance();
+                when.set(year, month, day, hour, minute, 0);
+                when.set(java.util.Calendar.MILLISECOND, 0);
+                reminderTriggerAt = when.getTimeInMillis();
+                reminderWhenLabel.setText(new SimpleDateFormat(
+                        "EEEE, d MMMM yyyy HH:mm", new Locale("id", "ID"))
+                        .format(new Date(reminderTriggerAt)));
+            }, cal.get(java.util.Calendar.HOUR_OF_DAY),
+                    cal.get(java.util.Calendar.MINUTE), true).show();
+        }, cal.get(java.util.Calendar.YEAR),
+                cal.get(java.util.Calendar.MONTH),
+                cal.get(java.util.Calendar.DAY_OF_MONTH)).show();
+    }
+
+    private void refreshReminderList() {
+        if (reminderListBox == null) return;
+        reminderListBox.removeAllViews();
+        List<ReminderStore.Entry> entries = ReminderStore.load(this);
+        if (entries.isEmpty()) {
+            reminderListBox.addView(caption("Belum ada pengingat."));
+            return;
+        }
+        for (ReminderStore.Entry e : entries) {
+            LinearLayout card = card();
+            card.addView(label(e.title, 15, C_TEXT, true));
+            String when = new SimpleDateFormat("d MMM yyyy HH:mm",
+                    new Locale("id", "ID")).format(new Date(e.triggerAt));
+            String repeat = e.repeat == 1 ? " · harian"
+                    : e.repeat == 2 ? " · mingguan" : " · sekali";
+            card.addView(caption(when + repeat
+                    + (e.prompt == null || e.prompt.isEmpty() ? ""
+                            : "\nAgent: " + e.prompt)));
+            Button del = button("Hapus", C_DANGER_BG, C_DANGER);
+            del.setOnClickListener(v -> {
+                ReminderStore.delete(this, e.id);
+                refreshReminderList();
+            });
+            card.addView(fullWidth(del));
+            reminderListBox.addView(card);
+        }
+    }
+
+    /**
+     * Ketuk notifikasi pengingat: perintah agent (bila ada) langsung
+     * dijalankan di kategori Chat dengan mode cloud/local aktif.
+     * Pengingat sekali sudah nonaktif setelah berbunyi, jadi lookup
+     * memakai store penuh, bukan daftar aktif saja.
+     */
+    private boolean handleReminderIntent(Intent intent) {
+        if (intent == null) return false;
+        String id = intent.getStringExtra("open_reminder_id");
+        if (id == null || id.isEmpty()) return false;
+        intent.removeExtra("open_reminder_id");
+        ReminderStore.Entry entry;
+        try {
+            entry = new ReminderStore(this).get(id);
+        } catch (Exception e) {
+            return false;
+        }
+        if (entry == null) return false;
+        String prompt = entry.prompt == null ? "" : entry.prompt.trim();
+        if (prompt.isEmpty()) {
+            refreshReminderList();
+            if (reminderPanel != null) showPanel(reminderPanel);
+            return true;
+        }
+        clearAttachment();
+        setComposerCategory(CategoryLogic.CHAT, false);
+        input.setText(prompt);
+        hidePanels();
+        Toast.makeText(this, "Menjalankan perintah pengingat: "
+                + entry.title, Toast.LENGTH_SHORT).show();
+        sendMessage();
+        return true;
+    }
+
+    private View buildAgentFilePanel() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.addView(heading("Agent File"));
+        c.addView(caption("Agent membuat atau mengubah file dari chat. "
+                + "Hasilnya selalu pratinjau dulu dan hanya ditulis "
+                + "setelah kamu konfirmasi simpan."));
+        LinearLayout card = card();
+        c.addView(card);
+        agentFileNameField = field("Nama file, mis. catatan.txt / web.html",
+                false, false);
+        card.addView(agentFileNameField);
+        agentFileInstructionField = field(
+                "Perintah, mis. buat halaman web portofolio…", false, true);
+        card.addView(agentFileInstructionField);
+        Button create = button("Buat file baru", C_ACCENT, Color.WHITE);
+        create.setOnClickListener(v -> startAgentFile(false));
+        card.addView(fullWidth(create));
+        Button modify = button("Ubah file terlampir", C_SURFACE2, C_TEXT);
+        modify.setOnClickListener(v -> startAgentFile(true));
+        card.addView(fullWidth(modify));
+        card.addView(caption("Untuk mengubah: lampirkan file dulu lewat "
+                + "tombol + di composer, tulis perintahnya di sini, "
+                + "lalu tekan Ubah file terlampir."));
+        return panelScroll(c);
+    }
+
+    private void startAgentFile(boolean modify) {
+        String instruction = agentFileInstructionField.getText()
+                .toString().trim();
+        if (instruction.isEmpty()) {
+            Toast.makeText(this, "Tulis perintah file-nya dulu.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (modify) {
+            if (attachFileContent == null) {
+                Toast.makeText(this, "Lampirkan file dulu lewat tombol +.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            String lower = attachFileName == null ? ""
+                    : attachFileName.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".pdf") || lower.endsWith(".docx")
+                    || lower.endsWith(".doc")) {
+                Toast.makeText(this, "PDF/Word bisa dibaca dan diringkas, "
+                        + "tetapi belum bisa diubah langsung. Lampirkan "
+                        + "file teks/kode untuk diubah agent.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            attachEditCheck.setChecked(true);
+        } else {
+            String name = agentFileNameField.getText().toString().trim()
+                    .replaceAll("[^A-Za-z0-9._-]", "_");
+            if (name.isEmpty()) name = "file-baru.txt";
+            clearAttachment();
+            attachFileUri = null;
+            attachFileName = name;
+            attachFileContent = "";
+            attachFileSize = 0;
+            attachLabel.setText("File baru: " + name);
+            attachThumb.setVisibility(View.GONE);
+            attachEditCheck.setVisibility(View.VISIBLE);
+            attachEditCheck.setChecked(true);
+            attachRow.setVisibility(View.VISIBLE);
+        }
+        setComposerCategory(CategoryLogic.CHAT, false);
+        input.setText(instruction);
+        hidePanels();
+        sendMessage();
+    }
+
     private View buildBackupPanel() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.addView(heading("Backup"));
         c.addView(caption("Backup untuk pindah ke device lain atau install ulang. "
-                + "Isinya percakapan, pengaturan non-rahasia, model yang sudah "
-                + "didownload, dan galeri media. API key tidak ikut backup, "
-                + "jadi isi ulang setelah impor di device baru."));
+                + "Isinya percakapan, ingatan agent, pengaturan non-rahasia, "
+                + "model yang sudah didownload, dan galeri media. API key "
+                + "tidak ikut backup, jadi isi ulang setelah impor di device baru."));
 
         c.addView(sectionTitle("Isi backup saat ini"));
         LinearLayout sumCard = card();
@@ -2745,9 +3336,16 @@ public class MainActivity extends Activity {
         buildModelCategories();
 
         c.addView(sectionTitle("Jawaban local"));
-        localAnswerBtns = new Button[3];
-        localAnswerPos = prefs.getInt("local_answer_length", 1);
-        c.addView(segmented(new String[]{"Singkat", "Normal", "Panjang"},
+        localAnswerBtns = new Button[4];
+        // v1.9.0: jawaban bebas tanpa limit jadi default untuk semua
+        // user, termasuk yang dulu memilih Singkat/Normal/Panjang.
+        // Pilihan lama tetap tersedia sesudah migrasi sekali ini.
+        if (!prefs.getBoolean("answer_unlimited_v190", false)) {
+            prefs.edit().putInt("local_answer_length", 3)
+                    .putBoolean("answer_unlimited_v190", true).apply();
+        }
+        localAnswerPos = prefs.getInt("local_answer_length", 3);
+        c.addView(segmented(new String[]{"Singkat", "Normal", "Panjang", "Tanpa limit"},
                 localAnswerPos, pos -> {
                     localAnswerPos = pos;
                     prefs.edit().putInt("local_answer_length", pos).apply();
@@ -3919,6 +4517,10 @@ public class MainActivity extends Activity {
                     }
                     if (utteranceId != null && utteranceId.equals(speakingUtteranceId)) {
                         runOnUiThread(() -> resetSpeakingButton());
+                    }
+                    if (utteranceId != null
+                            && utteranceId.equals(voiceLastAnswerUtteranceId)) {
+                        runOnUiThread(() -> maybeContinueVoiceLoop());
                     }
                 }
                 @Override public void onError(String utteranceId) {
@@ -5637,6 +6239,29 @@ public class MainActivity extends Activity {
             return;
         }
         if (text.isEmpty() && !hasFile && !hasImage) return;
+        String lowerText = text.toLowerCase(Locale.ROOT);
+        if (!hasFile && !hasImage && (lowerText.startsWith("ingat:")
+                || lowerText.startsWith("ingat bahwa "))) {
+            String memory = text.substring(text.indexOf(
+                    lowerText.startsWith("ingat:") ? ':' : ' ') + 1).trim();
+            if (!memory.isEmpty()) {
+                MemoryStore.add(this, memory);
+                input.setText("");
+                history.add(new String[]{"user", text});
+                ConversationStore.appendMessage(this,
+                        activeConversationId, "user", text);
+                addBubble("user", text);
+                String ack = "Siap, sudah saya ingat: " + memory;
+                history.add(new String[]{"assistant", ack});
+                ConversationStore.appendMessage(this,
+                        activeConversationId, "assistant", ack);
+                addBubble("assistant", ack);
+                scrollToBottom();
+                refreshConversationList();
+                speakVoiceAnswer(ack);
+                return;
+            }
+        }
         boolean localMode = currentMode == 1;
         // Image to Text dengan provider vision cloud terpilih tetap
         // jalan walau mode chat sedang Local.
@@ -5684,6 +6309,8 @@ public class MainActivity extends Activity {
         if (instruction.isEmpty()) {
             instruction = hasFile
                     ? (attachEditCheck.isChecked() ? "Perbaiki dan rapikan file ini."
+                            : DocumentTextExtractor.isSupported(attachFileName)
+                            ? "Ringkas dokumen ini: inti, poin penting, dan kesimpulan."
                             : "Jelaskan isi file ini.")
                     : "Jelaskan gambar ini.";
         }
@@ -5816,6 +6443,7 @@ public class MainActivity extends Activity {
                     if (speedNote != null) setStatusText(speedNote);
                 }
                 refreshConversationList();
+                if (error == null) speakVoiceAnswer(sb.toString().trim());
             }
             if (viewing) scrollToBottomIfPinned();
         });
@@ -5868,7 +6496,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 JSONArray messages = new JSONArray();
-                String system = systemField.getText().toString().trim();
+                String system = systemWithMemory();
                 if (!system.isEmpty()) {
                     messages.put(new JSONObject().put("role", "system").put("content", system));
                 }
@@ -5965,11 +6593,13 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
         }
-        int maxTokens = editInFlight ? 1536
+        // Edit file juga tanpa limit: hasil revisi tidak boleh terpotong
+        // di tengah hanya karena batas token aplikasi.
+        int maxTokens = editInFlight ? ContextTrimmer.UNLIMITED_TOKENS
                 : ContextTrimmer.maxTokensForSetting(localAnswerPos);
         String modelName = catalog != null ? catalog.name : model.getName();
         AgentService.enqueueChat(this, augmented,
-                systemField.getText().toString().trim(), temperature(),
+                systemWithMemory(), temperature(),
                 snapshot, convId, model.getName(), modelName, maxTokens,
                 editInFlight, pendingRevisedName,
                 pendingOriginalUri == null ? null : pendingOriginalUri.toString());
@@ -6051,6 +6681,20 @@ public class MainActivity extends Activity {
         lastHandledLocalTaskId = id;
         if ("done".equals(status)) {
             editInFlight = false;
+            if (voiceConversationActive) {
+                List<ConversationStore.Conversation> convs =
+                        ConversationStore.loadAll(this);
+                ConversationStore.Conversation conv =
+                        ConversationStore.find(convs, activeConversationId);
+                if (conv != null) {
+                    for (int i = conv.messages.size() - 1; i >= 0; i--) {
+                        if ("assistant".equals(conv.messages.get(i).role)) {
+                            speakVoiceAnswer(conv.messages.get(i).content);
+                            break;
+                        }
+                    }
+                }
+            }
             restorePendingRevision();
             updateSaveRevisionVisibility();
             String meter = t.optString("meter", "");
@@ -7387,7 +8031,10 @@ public class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/*", "application/json"});
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/*",
+                "application/json", "application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/msword"});
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
@@ -7542,10 +8189,15 @@ public class MainActivity extends Activity {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                             | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         } catch (Exception ignored) {}
-        if (!EditProtocol.isSupportedTextFile(name)) {
+        boolean document = DocumentTextExtractor.isSupported(name);
+        String lowerName = name.toLowerCase(Locale.ROOT);
+        boolean binaryDocument = lowerName.endsWith(".pdf")
+                || lowerName.endsWith(".docx") || lowerName.endsWith(".doc");
+        if (!document && !EditProtocol.isSupportedTextFile(name)) {
             showError("Jenis file ini belum didukung untuk dibaca/diedit: " + name
-                    + "\nYang didukung: txt, md, dan file kode/teks umum "
-                    + "(java, kt, py, js, ts, html, css, xml, json, csv, log, sh, lua, dll).");
+                    + "\nYang didukung: PDF, Word (.docx), txt, md, dan file "
+                    + "kode/teks umum (java, kt, py, js, ts, html, css, xml, "
+                    + "json, csv, log, sh, lua, dll).");
             return;
         }
         setStatusText(I18n.tr(this, "Membaca " + name + " …"));
@@ -7559,19 +8211,32 @@ public class MainActivity extends Activity {
                     int n;
                     while ((n = in.read(buf)) != -1) {
                         out.write(buf, 0, n);
-                        if (out.size() > EditProtocol.MAX_FILE_BYTES) {
+                        int maxBytes = document
+                                ? DocumentTextExtractor.MAX_BYTES
+                                : EditProtocol.MAX_FILE_BYTES;
+                        if (out.size() > maxBytes) {
                             throw new Exception("File terlalu besar (" + humanSize(out.size())
-                                    + "+). Batas lampiran teks " + humanSize(EditProtocol.MAX_FILE_BYTES)
+                                    + "+). Batas lampiran " + humanSize(maxBytes)
                                     + " supaya tidak kepenuhan konteks model. "
-                                    + "Potong filenya atau kirim bagian yang perlu diedit saja.");
+                                    + "Potong filenya atau kirim bagian yang perlu saja.");
                         }
                     }
                     bytes = out.toByteArray();
                 }
-                for (byte b : bytes) {
-                    if (b == 0) throw new Exception("File ini sepertinya biner, bukan teks: " + name);
+                String content;
+                if (document) {
+                    content = DocumentTextExtractor.extract(name, bytes);
+                    if (content == null || content.trim().isEmpty()) {
+                        throw new Exception("Teks dokumen tidak ditemukan. "
+                                + "PDF hasil scan gambar butuh OCR dan belum "
+                                + "didukung; coba PDF/Word yang teksnya bisa dipilih.");
+                    }
+                } else {
+                    for (byte b : bytes) {
+                        if (b == 0) throw new Exception("File ini sepertinya biner, bukan teks: " + name);
+                    }
+                    content = new String(bytes, StandardCharsets.UTF_8);
                 }
-                String content = new String(bytes, StandardCharsets.UTF_8);
                 runOnUiThread(() -> {
                     clearAttachment();
                     attachFileUri = uri;
@@ -7580,10 +8245,16 @@ public class MainActivity extends Activity {
                     attachFileSize = bytes.length;
                     attachLabel.setText("File: " + name + " (" + humanSize(bytes.length) + ")");
                     attachThumb.setVisibility(View.GONE);
-                    attachEditCheck.setVisibility(View.VISIBLE);
+                    attachEditCheck.setVisibility(binaryDocument
+                            ? View.GONE : View.VISIBLE);
+                    attachEditCheck.setChecked(false);
                     attachRow.setVisibility(View.VISIBLE);
-                    setStatusText("File terlampir. Centang \"Edit file\" untuk minta revisi, "
-                            + "atau lepas centang untuk sekadar tanya isinya.");
+                    setStatusText(binaryDocument
+                            ? "Dokumen terlampir. Tulis pertanyaan, atau kirim "
+                                    + "kosong untuk ringkasan isi dokumen."
+                            : "File terlampir. Centang \"Edit file\" untuk minta revisi, "
+                                    + "atau lepas centang untuk sekadar tanya isinya. "
+                                    + "Kirim kosong untuk ringkasan.");
                     updateStatusForMode();
                 });
             } catch (Exception e) {
@@ -8445,11 +9116,14 @@ public class MainActivity extends Activity {
                         ? BackupManager.readFileFully(convFile, 64 * 1024 * 1024) : null;
                 byte[] settingsBytes = AppState.exportSettings(this).toString()
                         .getBytes(StandardCharsets.UTF_8);
+                byte[] memoryBytes = MemoryStore.exportJson(this)
+                        .getBytes(StandardCharsets.UTF_8);
                 int convCount = ConversationStore.loadAll(this).size();
                 BackupManager.Summary sum;
                 try (OutputStream out = getContentResolver().openOutputStream(dest, "wt")) {
                     if (out == null) throw new Exception("File tujuan tidak bisa ditulis.");
                     sum = BackupManager.exportBackup(out, convBytes, settingsBytes,
+                            memoryBytes,
                             downloadedModelFiles(), mediaGalleryFiles(), convCount,
                             (done, total, label) -> holder.update(done, total, label),
                             cancelled);
@@ -8537,6 +9211,12 @@ public class MainActivity extends Activity {
                 File conv = new File(staging, "conversations.json");
                 if (conv.exists()) {
                     copyFile(conv, new File(getFilesDir(), "conversations.json"));
+                }
+                File memory = new File(staging, "memory.json");
+                if (memory.exists()) {
+                    MemoryStore.importJson(this, new String(
+                            BackupManager.readFileFully(memory, 4 * 1024 * 1024),
+                            StandardCharsets.UTF_8));
                 }
                 File settings = new File(staging, "settings.json");
                 if (settings.exists()) {
